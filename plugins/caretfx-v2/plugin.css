@@ -612,4 +612,13 @@ body.cfx2-caret-off .cfx2-note {
 /* Wind and Jelly Line hide original glyphs via Custom Highlight while Canvas draws them transformed */
 ::highlight(cfx2-hide-glyphs) {
   color: transparent !important;
+  text-shadow: none !important;
+}
+
+/* Prism and Flare: on black every letter glows softly, as the shader blooms the whole page */
+body.cfx2-oil-glow .line-div,
+body.cfx2-oil-glow .cfx2-line {
+  text-shadow:
+    0 0 0.14em color-mix(in srgb, currentColor 40%, transparent),
+    0 0 0.45em color-mix(in srgb, currentColor 22%, transparent);
 }

@@ -4,7 +4,7 @@
   "icon": "ti-cursor-text",
   "off": false,
   "item_name": "Note",
-  "description": "24 physics and reactive carets ported from Ryudit (Slime, Mizan, CRT, Back-man, Portal, Marine, Ink, Lock-on, and more)",
+  "description": "27 physics and reactive carets: 24 ported from Ryudit (Slime, Mizan, CRT, Back-man, Portal, Marine, Ink, Lock-on, and more) and Prism, Flare and Dither from the text typing samples",
   "show_sidebar_items": true,
   "show_cmdpal_items": true,
   "views": [],

@@ -1,17 +1,18 @@
 /**
  * CaretFx-v2
  *
- * 24 physics-driven and reactive carets ported from Ryudit (Celestine) for Thymer:
+ * 27 physics-driven and reactive carets for Thymer. 24 are ported from Ryudit (Celestine):
  *   Slime, Mizan, Line, CRT, Back-man, Portal, Speed Demon, Torch, Mario, Tamagotchi,
  *   Plant, Firefly, Mood Face, Punctuation, Kawaii, UwU, Echo, Wind, Jelly Line,
  *   Neon Sign, Robot, Marine, Ink, and Lock-on.
+ * 3 come from the "text" typing samples (typing-animations): Prism, Flare and Dither.
  *
  * Plus shared modifiers from Ryudit:
  *   - Jelly (two-face spring smear body with tail tapering on any caret except Slime)
  *   - Sleepy caret (breathes and floats z's after 5s of rest, sleeping cleanly at 0% CPU)
  *   - Caret style from text (split horizontally inside strikethrough; rounded/square/chamfered inside (), [], {})
  *
- * Settings page ("CaretFx-v2: open settings") includes a live scratch pad and 24 live animated preview tiles.
+ * Settings page ("CaretFx-v2: open settings") includes a live scratch pad and a live animated preview tile for every caret.
  */
 
 const CFX2_PAGE_TYPE = 'caretfx-v2';
@@ -3662,7 +3663,933 @@ class InkCaret extends FxBase {
 	}
 }
 
-// ---- Registry of all 24 Ryudit Carets ------------------------------------------------
+// ---- 25–27. Prism, Flare & Dither (typing-animations) ---------------------------------
+//
+// From "text", the typing samples in typing-animations: zig/src/prism.zig and flare.zig (with the caret springs of
+// zig/src/main.zig) and dither/index.html; its pastel style is Ink and Lock-on, already here. There Zig draws the
+// whole page and a WebGL shader splits it into light; here the caret's row is read from the DOM (as Wind does) and
+// drawn again on the overlay, each letter at the DOM's own baseline, stepped by the same springs at 240 Hz, and the
+// shader's sums are worked on a quarter-size copy of the row. Lengths there are device px at 2× on a 136 px caret
+// (dither's in css px on 56 px type), so here they scale with the caret's height.
+
+let KEY_HELD = false; // a key is down: Dither squashes its caret while it is held
+
+class Spr {
+	constructor(x = 0) { this.x = x; this.v = 0; }
+	step(goal, w, z, h) { this.v += (w * w * (goal - this.x) - 2 * z * w * this.v) * h; this.x += this.v * h; }
+	still(goal, dx, dv) { return Math.abs(this.x - goal) < dx && Math.abs(this.v) < dv; }
+	set(x) { this.x = x; this.v = 0; }
+}
+
+function substep(dt, fn) {
+	const n = Math.max(1, Math.ceil(dt * 240));
+	for (let i = 0; i < n; i++) fn(dt / n);
+}
+
+const sstep = (a, b, x) => smoothstep((x - a) / (b - a));
+
+function sdBox(px, py, hx, hy, r) {
+	const qx = Math.abs(px) - hx + r, qy = Math.abs(py) - hy + r;
+	return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+}
+
+// prism: the film's palette, not a rainbow: amber on one side of an edge, azure on the other, a little white between
+function prismSpec(x) {
+	const s = smoothstep(x), w = 0.2 * (1 - Math.abs(x * 2 - 1));
+	return [lerp(1, 0.18, s) + w, lerp(0.44, 0.52, s) + w, lerp(0.14, 1, s) + w];
+}
+// flare: red … violet
+function flareHue(x) {
+	const ch = (o) => clamp(Math.abs((((x * 0.78 * 6 + o) % 6) + 6) % 6 - 3) - 1, 0, 1);
+	return [ch(0), ch(4), ch(2)];
+}
+// The colours a letter fans into, N copies along the split: normalised so that where every copy lands the light
+// adds back up to white, as the shader's acc / ws does. Each is a colour at full strength and the alpha it adds.
+const OIL_COPIES = new Map();
+function oilCopies(prism) {
+	if (OIL_COPIES.has(prism)) return OIL_COPIES.get(prism);
+	const N = prism ? 10 : 12;
+	const raw = Array.from({ length: N }, (_, i) => { const x = (i + 0.5) / N; return { x, w: prism ? prismSpec(x) : flareHue(x) }; });
+	const mean = [0, 1, 2].map((c) => raw.reduce((a, r) => a + r.w[c], 0) / N);
+	const out = raw.map(({ x, w }) => {
+		const c = w.map((v, i) => v / mean[i]), m = Math.max(...c, 1e-3);
+		return { x, rgb: c.map((v) => v / m), a: m / N };
+	});
+	OIL_COPIES.set(prism, out);
+	return out;
+}
+// The shaders work everything as light: the letters on black, or the ink on white (1 − c). So on a light page a
+// colour of light is painted as the ink it leaves, and copies stack with multiply instead of adding up.
+function oilRgb(c, a, dark) {
+	const f = (v) => Math.round(clamp01(dark ? v : 1 - v) * 255);
+	return { r: f(c[0]), g: f(c[1]), b: f(c[2]), a };
+}
+const oilBlend = (dark) => (dark ? 'lighter' : 'multiply');
+// each pixel's samples offset by a little noise, so the taps leave no ghosts (interleaved gradient noise)
+const oilJitter = (x, y) => { const v = 52.9829189 * ((0.06711056 * x + 0.00583715 * y) % 1); return v - Math.floor(v); };
+
+// a canvas kept between frames, cleared and sized
+function scratchCanvas(holder, key, w, h) {
+	let c = holder[key];
+	if (!c) { c = document.createElement('canvas'); holder[key] = c; }
+	w = Math.max(1, Math.ceil(w)); h = Math.max(1, Math.ceil(h));
+	if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+	const x = c.getContext('2d', { willReadFrequently: true });
+	x.setTransform(1, 0, 0, 1, 0, 0);
+	x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.filter = 'none';
+	x.clearRect(0, 0, w, h);
+	return c;
+}
+
+function glyphFont(f, gl) { return gl.font || `400 ${gl.size}px ${f.fontFamily || 'system-ui, sans-serif'}`; }
+// Where a font's baseline sits below the top of its text box, measured by the DOM itself: a zero-size inline-block
+// sits on the baseline. Canvas font metrics can't be trusted for this (they may come from another font in the
+// stack), and a letter drawn even a pixel off from the one it replaces is seen to jump.
+const BASELINES = new Map();
+function domBaseline(font) {
+	let v = BASELINES.get(font);
+	if (v !== undefined) return v;
+	const box = document.createElement('div');
+	box.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;white-space:nowrap;line-height:normal';
+	box.style.font = font;
+	const text = document.createElement('span');
+	text.textContent = 'Hg';
+	const mark = document.createElement('span');
+	mark.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+	box.append(text, mark);
+	document.body.appendChild(box);
+	v = mark.getBoundingClientRect().top - text.getBoundingClientRect().top;
+	box.remove();
+	if (!Number.isFinite(v)) v = 0;
+	if (BASELINES.size > 64) BASELINES.clear();
+	BASELINES.set(font, v);
+	return v;
+}
+// a letter exactly where the DOM draws it, moved by dx, dy and scaled sx, sy about the middle of its baseline
+function paintGlyph(ctx, f, gl, dx, dy, fill, alpha = 1, sx = 1, sy = 1) {
+	const font = glyphFont(f, gl);
+	const base = gl.r.y + domBaseline(font);
+	ctx.save();
+	ctx.font = font;
+	ctx.fillStyle = fill;
+	ctx.globalAlpha *= alpha;
+	ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+	if (sx === 1 && sy === 1) ctx.fillText(gl.ch, gl.r.x + dx, base + dy);
+	else {
+		const cx = gl.r.x + gl.r.w / 2;
+		ctx.translate(cx + dx, base + dy);
+		ctx.scale(sx, sy);
+		ctx.fillText(gl.ch, gl.r.x - cx, 0);
+	}
+	ctx.restore();
+}
+// the real letter goes while it is drawn moved (on a tile, where there is no range, it is painted over)
+function hideGlyph(ctx, f, gl, hideRanges) {
+	if (hideRanges && gl.range) hideRanges.push(gl.range);
+	else fillRectR(ctx, gl.r.x - 0.5, gl.r.y - 0.5, gl.r.w + 1, gl.r.h + 1, f.bg, 0);
+}
+// the row's letters in white on a small canvas: what the shader reads as uText
+function rowLight(holder, key, near, f, x0, y0, w, h, S) {
+	const c = scratchCanvas(holder, key, w * S, h * S);
+	const x = c.getContext('2d', { willReadFrequently: true });
+	x.setTransform(S, 0, 0, S, -x0 * S, -y0 * S);
+	x.fillStyle = '#fff'; x.textAlign = 'left'; x.textBaseline = 'alphabetic';
+	for (const gl of near) {
+		const font = glyphFont(f, gl);
+		x.font = font;
+		x.fillText(gl.ch, gl.r.x, gl.r.y + domBaseline(font));
+	}
+	return c;
+}
+function blurredAlpha(holder, key, src, px) {
+	const c = scratchCanvas(holder, key, src.width, src.height);
+	const x = c.getContext('2d', { willReadFrequently: true });
+	x.filter = `blur(${Math.max(0.5, px).toFixed(2)}px)`;
+	x.drawImage(src, 0, 0);
+	x.filter = 'none';
+	return alphaOf(c);
+}
+function alphaOf(c) {
+	const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+	const out = new Float32Array(c.width * c.height);
+	for (let i = 0; i < out.length; i++) out[i] = d[i * 4 + 3] / 255;
+	return out;
+}
+
+// A caret of four corners on springs (main.zig): the leading edge springs ahead and the trailing one follows, so a
+// long move smears; it squashes while a key is held and recoils sideways with each letter.
+class CornerCaret {
+	constructor() { this.reset(); }
+	reset() {
+		this.have = false; this.tx = 0; this.ty = 0; this.bw = 2; this.bh = 20;
+		this.c = [[0, 0], [0, 0], [0, 0], [0, 0]]; this.v = [[0, 0], [0, 0], [0, 0], [0, 0]]; this.rate = [40, 40, 40, 40];
+		this.press = 0; this.pressV = 0; this.recoil = 0; this.recoilV = 0;
+	}
+	offs() { const w = this.bw, h = this.bh; return [[0, 0], [w, 0], [w, h], [0, h]]; }
+	target(x, y, bw, bh, snap) {
+		this.bw = bw; this.bh = bh;
+		const dx = x - this.tx, dy = y - this.ty, d = Math.hypot(dx, dy);
+		this.tx = x; this.ty = y;
+		const o = this.offs();
+		if (snap || !this.have) {
+			for (let i = 0; i < 4; i++) { this.c[i] = [x + o[i][0], y + o[i][1]]; this.v[i] = [0, 0]; }
+			this.have = true;
+			return;
+		}
+		if (d < 0.01) return;
+		const short = Math.abs(dy) < 1 && Math.abs(dx) < bh;
+		for (let i = 0; i < 4; i++) {
+			const ox = o[i][0] - bw / 2, oy = o[i][1] - bh / 2;
+			const dot = (ox * dx + oy * dy) / d / Math.hypot(ox, oy);
+			this.rate[i] = short ? 52 : dot > 0.15 ? 58 : dot < -0.15 ? 21 : 32;
+		}
+	}
+	shift(dy) { this.ty += dy; for (const c of this.c) c[1] += dy; }
+	step(h, pressGoal) {
+		const o = this.offs();
+		for (let i = 0; i < 4; i++) {
+			const w = this.rate[i];
+			for (let ax = 0; ax < 2; ax++) {
+				const goal = (ax ? this.ty : this.tx) + o[i][ax];
+				this.v[i][ax] += (w * w * (goal - this.c[i][ax]) - 2 * w * this.v[i][ax]) * h;
+				this.c[i][ax] += this.v[i][ax] * h;
+			}
+		}
+		this.pressV += (900 * (pressGoal - this.press) - 30 * this.pressV) * h;
+		this.press += this.pressV * h;
+		this.recoilV += (-2500 * this.recoil - 2 * 0.3 * 50 * this.recoilV) * h;
+		this.recoil += this.recoilV * h;
+	}
+	// snaps what has come to rest; true while anything still moves
+	settle(pressGoal, u) {
+		const o = this.offs();
+		let moving = false;
+		for (let i = 0; i < 4; i++) {
+			for (let ax = 0; ax < 2; ax++) {
+				const goal = (ax ? this.ty : this.tx) + o[i][ax];
+				if (Math.abs(this.c[i][ax] - goal) > 0.15 * u || Math.abs(this.v[i][ax]) > 1.5 * u) moving = true;
+			}
+		}
+		if (!moving) for (let i = 0; i < 4; i++) { this.c[i] = [this.tx + o[i][0], this.ty + o[i][1]]; this.v[i] = [0, 0]; }
+		const springing = Math.abs(this.press - pressGoal) > 0.003 || Math.abs(this.pressV) > 0.03 || Math.abs(this.recoil) > 0.05 * u || Math.abs(this.recoilV) > 0.5 * u;
+		if (!springing) { this.press = pressGoal; this.pressV = 0; this.recoil = 0; this.recoilV = 0; }
+		return moving || springing;
+	}
+	quad(u) {
+		const q = this.c.map((c) => [c[0] + this.recoil, c[1]]);
+		const sq = this.press * 9 * u, sx = this.press * 3 * u;
+		q[0][1] += sq; q[1][1] += sq;
+		q[0][0] -= sx; q[3][0] -= sx; q[1][0] += sx; q[2][0] += sx;
+		return q;
+	}
+}
+
+// prism's and flare's caret, drawn on top: a hairline of light tapered at both ends, its red and blue just beside it
+function drawHairline(ctx, x0, y0, x1, y1, dark, alpha) {
+	const xc = (x0 + x1) / 2, H = Math.max(1, y1 - y0);
+	const ramp = (rgb, a) => {
+		const g = ctx.createLinearGradient(0, y0, 0, y1);
+		const c = (k) => cssCol({ r: Math.round(rgb[0] * 255), g: Math.round(rgb[1] * 255), b: Math.round(rgb[2] * 255), a: a * k });
+		g.addColorStop(0, c(0)); g.addColorStop(0.14, c(1)); g.addColorStop(0.86, c(1)); g.addColorStop(1, c(0));
+		return g;
+	};
+	ctx.save();
+	if (dark) {
+		ctx.globalCompositeOperation = 'lighter';
+		ctx.filter = 'blur(2.5px)';
+		ctx.fillStyle = ramp([0.9, 0.95, 1], 0.35 * alpha); ctx.fillRect(xc - 1.5, y0, 3, H);
+		ctx.filter = 'none';
+		ctx.fillStyle = ramp([1, 0.3, 0.22], 0.5 * alpha); ctx.fillRect(xc - 1.9, y0, 1, H);
+		ctx.fillStyle = ramp([0.28, 0.5, 1], 0.5 * alpha); ctx.fillRect(xc + 0.9, y0, 1, H);
+		ctx.globalCompositeOperation = 'source-over';
+		ctx.fillStyle = ramp([1, 1, 1], alpha); ctx.fillRect(xc - 0.6, y0, 1.2, H);
+	} else {
+		ctx.fillStyle = ramp([0.95, 0.22, 0.16], 0.4 * alpha); ctx.fillRect(xc - 1.9, y0, 1, H);
+		ctx.fillStyle = ramp([0.16, 0.36, 0.98], 0.4 * alpha); ctx.fillRect(xc + 0.9, y0, 1, H);
+		ctx.fillStyle = ramp([0.06, 0.065, 0.09], alpha); ctx.fillRect(xc - 0.6, y0, 1.2, H);
+	}
+	ctx.restore();
+}
+
+const OIL_WIDE = 4, OIL_BEHIND = 0.35, OIL_ROUND = 0.8, OIL_BAND_T = 0.8, OIL_POP_T = 0.5, OIL_S = 0.25;
+
+// 25 & 26. Prism and Flare (prism.zig, flare.zig): a soft field rides the caret on two springs, a quick front and a
+// slow back, so it pulls a tail when it moves; keys kick it and typing fast builds energy; deleting gathers it into a
+// round burst that splits outward; each finished word gets a wave that opens out through it.
+// Prism: new letters arrive split into amber and azure and slide together into white, older words get a hairline of
+// colour at their edges, and near the caret the row's light leaks sideways in a long anamorphic streak.
+// Flare, the first, wilder take: the letters near the caret fan into a full spectrum, each keeping its crisp core,
+// and that spectrum leaks far out round them.
+class OilCaret extends FxBase {
+	constructor(prism) { super(); this.prism = prism; this.cv = {}; this.reset(); }
+	reset() {
+		this.t0 = 0; this.have = false; this.last = 0;
+		this.fx = new Spr(); this.fy = new Spr(); this.bx = new Spr(); this.by = new Spr();
+		this.squash = new Spr(); this.swell = new Spr(1); this.fade = new Spr(1); this.bead = new Spr(); this.pulse = new Spr();
+		this.gx = 0; this.gy = 0; this.energy = 0; this.flow = 0;
+		this.bands = []; this.pops = []; this.lens = [];
+		this.caret = new CornerCaret(); this.word = null; this.inWord = false;
+		this.U = 0.16; this.R = 22; this.LINE = 30; this.cache = null;
+	}
+	shift(dy) {
+		this.fy.x += dy; this.by.x += dy; this.gy += dy; this.prev.y += dy;
+		for (const b of this.bands) b.cy += dy;
+		for (const p of this.pops) p.y += dy;
+		if (this.word) this.word = this.word.map((g) => ({ ...g, r: { ...g.r, y: g.r.y + dy } }));
+		this.caret.shift(dy);
+		this.cache = null;
+	}
+	tint(dark) { return this.prism ? hexCol(dark ? '#ffb27a' : '#2563eb') : hexCol(dark ? '#c4a6ff' : '#7c3aed'); }
+	kick(kind) {
+		const e = { letter: [2.4, 9, 0.2, 0], space: [1.4, 5, 0.1, 0], delete: [0, 8, this.prism ? 0.3 : 0.28, 7.5], enter: [-2, 12, 0.5, 0], jump: [0, 14, 0.7, 0] }[kind];
+		this.squash.v += e[0]; this.pulse.v += e[1]; this.energy = Math.min(this.energy + e[2], 1.6); this.bead.v += e[3];
+	}
+	target(x, y, snap) {
+		this.gx = x; this.gy = y;
+		if (snap) for (const [s, v] of [[this.fx, x], [this.fy, y], [this.bx, x], [this.by, y]]) s.set(v);
+	}
+	swellGoal() { return 1 + 0.3 * Math.min(this.energy, 1); }
+	stepSprings(h) {
+		this.fx.step(this.gx, 26, 0.82, h); this.fy.step(this.gy, 26, 0.82, h);
+		this.bx.step(this.gx, 11, 0.9, h); this.by.step(this.gy, 11, 0.9, h);
+		this.squash.step(0, 24, 0.3, h);
+		this.swell.step(this.swellGoal(), 13, 0.62, h);
+		this.fade.step(1, 10, 1, h);
+		this.bead.step(0, 15, 0.55, h);
+		this.pulse.step(0, 18, 0.32, h);
+	}
+	busy() {
+		const U = this.U;
+		return !this.fx.still(this.gx, 0.2 * U, 2 * U) || !this.fy.still(this.gy, 0.2 * U, 2 * U) || !this.bx.still(this.gx, 0.2 * U, 2 * U) ||
+			!this.by.still(this.gy, 0.2 * U, 2 * U) || !this.squash.still(0, 0.002, 0.02) || !this.bead.still(0, 0.002, 0.02) ||
+			!this.pulse.still(0, 0.002, 0.03) || !this.swell.still(this.swellGoal(), 0.002, 0.02) || !this.fade.still(1, 0.002, 0.02) ||
+			this.energy > 0 || this.bands.length > 0 || this.pops.length > 0;
+	}
+	// once a frame, after the substeps: age things and lay out the fields (what write() hands the shader)
+	tick(dt) {
+		this.energy *= Math.exp(-dt * 2.4);
+		if (this.energy < 0.004) this.energy = 0;
+		if (this.prism && this.busy()) this.flow += dt * (0.22 + 1.3 * Math.min(this.energy, 1.2));
+		for (const b of this.bands) b.t += dt;
+		this.bands = this.bands.filter((b) => b.t <= OIL_BAND_T);
+		for (const p of this.pops) p.t += dt;
+		this.pops = this.pops.filter((p) => p.t <= OIL_POP_T);
+		if (!this.busy()) {
+			for (const [s, v] of [[this.fx, this.gx], [this.fy, this.gy], [this.bx, this.gx], [this.by, this.gy]]) s.set(v);
+			this.squash.set(0); this.bead.set(0); this.pulse.set(0); this.swell.set(this.swellGoal()); this.fade.set(1);
+		}
+		const P = this.prism, R = this.R;
+		const dx = this.fx.x - this.bx.x, dy = this.fy.x - this.by.x;
+		const thin = 1 / (1 + 0.16 * Math.hypot(dx, dy) / R);
+		const b = clamp(this.bead.x, 0, 1);
+		const r = R * this.swell.x * thin * (1 - 0.3 * b);
+		const q = clamp(this.squash.x, -0.5, 0.5), e = Math.min(this.energy, 1.2), p = clamp(this.pulse.x, -1, 1);
+		const gather = Math.min(1, b * 2.2);
+		const hx = r * (OIL_WIDE + (1 - OIL_WIDE) * gather) * (1 + q), hy = r * (1 - q);
+		const off = (hx - hy) * OIL_BEHIND;
+		const strength = this.fade.x * ((P ? 0.45 : 0.42) + (P ? 0.55 : 0.58) * Math.min(1, e + b + Math.abs(p)));
+		this.lens = [{
+			ax: this.fx.x - off, ay: this.fy.x, hx, hy, round: OIL_ROUND + (1 - OIL_ROUND) * gather,
+			fringe: P ? (0.5 + 0.7 * e) * (1 + 2.6 * b) * (1 + 0.5 * p) : (0.6 + 0.8 * e) * (1 + 2.2 * b) * (1 + 0.6 * p),
+			sheen: P ? 0.55 + 0.6 * e + 1.2 * b : 0.55 + 0.45 * e,
+			str: strength, bx: this.bx.x - off, by: this.by.x, radial: gather,
+		}];
+		for (const w of this.bands) {
+			const u = w.t / OIL_BAND_T, o = 1 - (1 - u) ** 3, a = Math.min(u * 12, 1) * (1 - u) * (1 - u);
+			this.lens.push({
+				ax: w.cx, ay: w.cy, hx: w.w * 0.45 + (w.w * 0.55 + R * 2) * o, hy: R * (0.5 + 0.2 * o), round: 1,
+				fringe: P ? 0.5 : 1.3, sheen: P ? 1.1 : 0.9, str: a, bx: w.cx, by: w.cy, radial: 0,
+			});
+		}
+	}
+	// the fields at one point, as the shader's first loop sums them
+	fieldAt(px, py) {
+		const U = this.U, cut = this.prism ? 3.5 : 3;
+		let dx = 0, dy = 0, fringe = 0, sheen = 0, fan = 0, leak = 0, burst = 0;
+		for (const L of this.lens) {
+			if (L.str < 0.002) continue;
+			const hx = Math.max(L.hx, 1), hy = Math.max(L.hy, 1), m = Math.min(hx, hy);
+			const abx = L.bx - L.ax, aby = L.by - L.ay, ab2 = Math.max(abx * abx + aby * aby, 1e-3);
+			const t = clamp(((px - L.ax) * abx + (py - L.ay) * aby) / ab2, 0, 1);
+			const d = sdBox(px - L.ax - abx * t, py - L.ay - aby * t, hx, hy, L.round * m);
+			const soft = Math.max(0.8 * m, 24 * U);
+			if (d > cut * soft) continue;
+			const w = L.str * (1 - sstep(-soft, soft, d));
+			// the split runs the way the field is moving (left or right reads the same), else along the line
+			const ml = Math.sqrt(ab2);
+			let ax = 1, ay = 0;
+			if (ml > 1e-3) { ax = -abx / ml; ay = -aby / ml; if (ax < 0) { ax = -ax; ay = -ay; } }
+			const mm = sstep(2 * U, 40 * U, ml);
+			ax = lerp(1, ax, mm); ay = lerp(0, ay, mm);
+			const al = Math.hypot(ax, ay) || 1;
+			const rqx = px - L.ax, rqy = py - L.ay, rl = Math.max(Math.hypot(rqx, rqy), 1);
+			dx += lerp(ax / al, rqx / rl, L.radial) * w;
+			dy += lerp(ay / al, rqy / rl, L.radial) * w;
+			fringe += w * L.fringe;
+			sheen = Math.max(sheen, L.sheen * L.str * (1 - sstep(-soft, 3.5 * soft, d)));
+			fan = Math.max(fan, w * L.sheen);
+			leak = Math.max(leak, L.str * (1 - sstep(-soft, 3 * soft, d)));
+			burst = Math.max(burst, L.radial * w);
+		}
+		return { dx, dy, fringe, sheen, fan, leak, burst };
+	}
+	// how far the letters still condensing reach here
+	condAt(px, py) {
+		let cond = 0;
+		for (const q of this.pops) {
+			if (q.t < 0) continue;
+			const ex = (px - q.x) / (q.hw * 0.8 + 1), ey = (py - q.y) / (this.LINE * 0.42);
+			const u = 1 - clamp01(q.t / OIL_POP_T);
+			cond = Math.max(cond, Math.exp(-(ex * ex + ey * ey) * 1.2) * u * u * u * q.amp);
+		}
+		return cond;
+	}
+	letter(gl, delay, amp) {
+		if (this.pops.length >= 32) this.pops.shift();
+		this.pops.push({ x: gl.r.x + gl.r.w / 2, y: gl.r.y + gl.r.h / 2, hw: gl.r.w / 2, t: -delay, amp });
+	}
+	// a word just finished: a wave of light opens through it
+	wordDone() {
+		const word = this.word;
+		this.word = null;
+		if (!word || !word.length) return;
+		const x0 = word[0].r.x, x1 = word[word.length - 1].r.x + word[word.length - 1].r.w;
+		if (this.bands.length >= 3) this.bands.shift();
+		this.bands.push({ cx: (x0 + x1) / 2, cy: word[0].r.y + word[0].r.h / 2, w: (x1 - x0) / 2, t: 0 });
+	}
+	// the run of word letters ending just before the caret
+	trailingWord(near) {
+		const out = [];
+		let want = -1;
+		for (let i = near.length - 1; i >= 0; i--) {
+			const gl = near[i];
+			if (gl.off > want) continue;
+			if (gl.off < want || !isWordChar(gl.ch)) break;
+			out.unshift(gl);
+			want--;
+		}
+		return out;
+	}
+	draw(ctx, nowMs, f, k, _sched, hideRanges) {
+		const had = this.have;
+		const { dt: rawDt } = this.step(nowMs, f, k);
+		const dt = Math.min(rawDt, 0.05);
+		const h = f.r.h, U = h / 136;
+		this.U = U; this.LINE = h * 192 / 136; this.R = this.LINE * 0.69;
+		const cx = f.r.x, cy = f.r.y + h / 2;
+		const near = f.near ? f.near(48) : [];
+
+		if (k.wrote > 0) {
+			const runes = Array.from(k.typed || ' ');
+			const last = runes[runes.length - 1] || ' ';
+			const inWord = isWordChar(last);
+			if (!inWord && this.inWord) this.wordDone();
+			this.inWord = inWord;
+			this.kick(last === '\n' ? 'enter' : /\s/.test(last) ? 'space' : 'letter');
+			this.caret.recoilV += 240 * U;
+			if (!/\s/.test(last) && k.wrote <= 3) {
+				const gl = near.find((g) => g.off === -1);
+				if (gl) this.letter(gl, 0, 1);
+			}
+		} else if (k.erased > 0) {
+			this.kick('delete');
+			this.caret.recoilV -= 200 * U;
+			this.inWord = false; this.word = null;
+		} else if (had && !k.edited) {
+			const dx = cx - this.gx, dy = cy - this.gy;
+			if (Math.abs(dy) > this.LINE * 1.5 || Math.abs(dx) > 260 * U) this.kick('jump');
+			if (Math.abs(dx) > 1 || Math.abs(dy) > 1) { this.inWord = false; this.word = null; }
+		}
+		if (this.inWord) this.word = this.trailingWord(near);
+		this.target(cx, cy, !had);
+		this.caret.target(cx - 1, f.r.y, 2, h, !had);
+
+		const caret = this.caret;
+		substep(dt, (hh) => { this.stepSprings(hh); caret.step(hh, 0); });
+		const caretMoving = caret.settle(0, U * 2);
+		this.tick(dt);
+		const busy = this.busy();
+
+		// Everything goes on a layer of its own, and the real letters' shapes are cut out of it before it is laid over
+		// the page. The text itself is never hidden or drawn again, so it can't jump, flicker or thicken: the colours
+		// and the light live only around the letters.
+		if (near.length) {
+			const layer = this.layer(ctx, f, near);
+			if (layer) {
+				const lx = layer.ctx;
+				this.drawLetters(lx, f, near);
+				this.drawLight(lx, f, near, busy);
+				lx.globalCompositeOperation = 'destination-out';
+				for (const gl of near) paintGlyph(lx, f, gl, 0, 0, '#000', 1);
+				lx.globalCompositeOperation = 'source-over';
+				ctx.drawImage(layer.c, layer.x0, layer.y0, layer.w, layer.h);
+			}
+		} else this.cache = null;
+		const q = caret.quad(U * 2);
+		let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+		for (const c of q) { x0 = Math.min(x0, c[0]); y0 = Math.min(y0, c[1]); x1 = Math.max(x1, c[0]); y1 = Math.max(y1, c[1]); }
+		drawHairline(ctx, x0, y0, x1, y1, f.dark, 1);
+		return busy || caretMoving ? 'raf' : 'idle';
+	}
+	// the region the effect can reach round the row, at the page's pixel density
+	layer(ctx, f, near) {
+		const U = this.U;
+		let minX = Infinity, maxX = -Infinity;
+		for (const gl of near) { minX = Math.min(minX, gl.r.x); maxX = Math.max(maxX, gl.r.x + gl.r.w); }
+		const pad = this.prism ? 420 * U : 140 * U + 40 * U * 3, vpad = this.prism ? f.r.h * 0.9 : f.r.h * 1.2 + 90 * U;
+		const x0 = Math.floor(minX - pad), x1 = Math.ceil(maxX + pad);
+		const y0 = Math.floor(f.r.y - vpad), y1 = Math.ceil(f.r.y + f.r.h + vpad);
+		const t = ctx.getTransform(), dpr = clamp(Math.hypot(t.a, t.b) || 1, 1, 3);
+		const k = Math.min(dpr, 4096 / Math.max(1, x1 - x0), 4096 / Math.max(1, y1 - y0));
+		const c = scratchCanvas(this.cv, 'layer', (x1 - x0) * k, (y1 - y0) * k);
+		const lx = c.getContext('2d', { willReadFrequently: true });
+		lx.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+		return { c, ctx: lx, x0, y0, w: x1 - x0, h: y1 - y0 };
+	}
+	// The letter just typed arrives split into its colours, which slide together as it lands (the letter's own
+	// shape is cut out afterwards, so what shows is the colour round its edges). The letters before it keep none:
+	// colour on what has been written only got in the way.
+	drawLetters(ctx, f, near) {
+		const U = this.U, dark = f.dark, copies = oilCopies(this.prism);
+		const gain = this.prism ? 1 : 0.78;
+		ctx.save();
+		ctx.globalCompositeOperation = oilBlend(dark);
+		for (const gl of near) {
+			const px = gl.r.x + gl.r.w / 2, py = gl.r.y + gl.r.h / 2;
+			const cond = this.condAt(px, py);
+			const reach = cond * (this.prism ? 34 : 40) * U;
+			if (reach < 0.25) continue;
+			const F = this.fieldAt(px, py);
+			const dl = Math.hypot(F.dx, F.dy);
+			let Dx = dl > 1e-4 ? F.dx / dl : 1, Dy = dl > 1e-4 ? F.dy / dl : 0;
+			const m = Math.min(cond * 2, 1);
+			Dx = lerp(Dx, 1, m); Dy = lerp(Dy, 0, m);
+			const n = Math.hypot(Dx, Dy) || 1; Dx /= n; Dy /= n;
+			for (const c of copies) {
+				const o = reach * (c.x - 0.5) * 2;
+				paintGlyph(ctx, f, gl, Dx * o, Dy * o, cssCol(oilRgb(c.rgb, 1, dark)), c.a * gain);
+			}
+		}
+		ctx.restore();
+	}
+	// the light off the words, worked per pixel on a quarter-size copy of the row and laid on scaled up.
+	// Prism: an anamorphic streak, azure warming to amber where it's brightest, rippling while you type.
+	// Flare: the spectrum leaking far out along the field's direction.
+	drawLight(ctx, f, near, busy) {
+		if (!near.length) { this.cache = null; return; }
+		const U = this.U, dark = f.dark, S = OIL_S;
+		let minX = Infinity, maxX = -Infinity;
+		for (const gl of near) { minX = Math.min(minX, gl.r.x); maxX = Math.max(maxX, gl.r.x + gl.r.w); }
+		const key = `${this.prism}|${dark}|${Math.round(minX)}|${Math.round(f.r.y)}|${Math.round(this.gx)}|${near.map((g) => g.ch).join('')}`;
+		if (!busy && this.cache && this.cache.key === key) {
+			this.paintLight(ctx, this.cache, dark);
+			return;
+		}
+		const pad = this.prism ? 420 * U : 140 * U + 40 * U * 3;
+		const x0 = Math.floor(minX - pad), x1 = Math.ceil(maxX + pad);
+		const vpad = this.prism ? f.r.h * 0.9 : f.r.h * 1.2 + 90 * U;
+		const y0 = Math.floor(f.r.y - vpad), y1 = Math.ceil(f.r.y + f.r.h + vpad);
+		const src = rowLight(this.cv, 'row', near, f, x0, y0, x1 - x0, y1 - y0, S);
+		const W = src.width, H = src.height;
+		const out = scratchCanvas(this.cv, 'out', W, H);
+		const octx = out.getContext('2d', { willReadFrequently: true });
+		const img = octx.createImageData(W, H), d = img.data;
+		const put = (i, L) => {
+			const m = Math.max(L[0], L[1], L[2]);
+			if (m < 0.004) return;
+			const a = Math.min(1, m), o = i * 4;
+			// on dark the light itself; on white the ink it leaves behind
+			for (let c = 0; c < 3; c++) d[o + c] = Math.round(255 * clamp01(dark ? L[c] / m : 1 - L[c] / a));
+			d[o + 3] = Math.round(255 * a);
+		};
+		const at = (arr, x, y) => {
+			const i = Math.round((x - x0) * S - 0.5), j = Math.round((y - y0) * S - 0.5);
+			return i < 0 || j < 0 || i >= W || j >= H ? 0 : arr[j * W + i];
+		};
+		// The light only leaks ahead of the caret, never back over what's been written: there every key kicks the field
+		// and the light would jump. It fades out over a little under a line's height behind the caret.
+		const cx = this.gx, fadeW = f.r.h * 0.8;
+		const ahead = (x) => smoothstep((x - (cx - fadeW)) / fadeW);
+		if (this.prism) {
+			// textureLod(uText, …, 4.0): a mip level k averages 2^k device px, about a blur of 2^k / √12
+			const m4 = blurredAlpha(this.cv, 'b4', src, 4.6 * U * S);
+			const L0 = this.lens[0];
+			for (let j = 0; j < H; j++) {
+				const y = y0 + (j + 0.5) / S;
+				const hug = Math.exp(-(((y - L0.ay) / (L0.hy * 0.9 + 1)) ** 2));
+				for (let i = 0; i < W; i++) {
+					const x = x0 + (i + 0.5) / S;
+					const F = this.fieldAt(x, y);
+					const lit = F.sheen + this.condAt(x, y) * 0.6 + F.burst * 1.2;
+					if (lit < 0.01) continue;
+					let acc = 0, ws = 0;
+					const jit = oilJitter(i, j);
+					for (let k = 0; k < 13; k++) {
+						const o = (k + jit) / 13 * 2 - 1, w = Math.exp(-o * o * 2.2);
+						acc += at(m4, x + o * 420 * U, y) * w; ws += w;
+					}
+					const l = acc / ws;
+					if (l < 0.002) continue;
+					const m = sstep(0.1, 0.4, l);
+					const ripple = 0.8 + 0.2 * Math.sin(x / U * 0.011 - this.flow * 4);
+					const k = l * lit * ripple * lerp(0.35, 1, hug) * ahead(x) * (dark ? 2.4 : 0.9);
+					put(j * W + i, [lerp(0.22, 1, m) * k, lerp(0.5, 0.62, m) * k, lerp(1, 0.34, m) * k]);
+				}
+			}
+		} else {
+			const m4 = blurredAlpha(this.cv, 'b4', src, 4.6 * U * S), m55 = blurredAlpha(this.cv, 'b55', src, 13 * U * S);
+			const glow = new Float32Array(W * H);
+			for (let i = 0; i < glow.length; i++) glow[i] = m4[i] * 0.55 + m55[i] * 0.45;
+			const hues = [0, 1, 2, 3, 4, 5].map((k) => flareHue((k + 0.5) / 6));
+			const hs = hues.reduce((s, c) => [s[0] + c[0], s[1] + c[1], s[2] + c[2]], [0, 0, 0]);
+			for (let j = 0; j < H; j++) {
+				const y = y0 + (j + 0.5) / S;
+				for (let i = 0; i < W; i++) {
+					const x = x0 + (i + 0.5) / S;
+					const F = this.fieldAt(x, y);
+					if (F.leak < 0.01) continue;
+					const dl = Math.hypot(F.dx, F.dy);
+					const Dx = dl > 1e-4 ? F.dx / dl : 1, Dy = dl > 1e-4 ? F.dy / dl : 0;
+					const far = (Math.min(F.fringe, 3) * 18 * 3.2 + 90 * F.leak) * U;
+					const acc = [0, 0, 0], jit = oilJitter(i, j);
+					for (let k = 0; k < 6; k++) {
+						const o = far * ((k + jit) / 6 - 0.5) * 2;
+						const v = at(glow, x - Dx * o, y - Dy * o);
+						acc[0] += v * hues[k][0]; acc[1] += v * hues[k][1]; acc[2] += v * hues[k][2];
+					}
+					const g = F.leak * ahead(x) * (dark ? 2.3 : 1);
+					put(j * W + i, [acc[0] / hs[0] * g, acc[1] / hs[1] * g, acc[2] / hs[2] * g]);
+				}
+			}
+		}
+		octx.putImageData(img, 0, 0);
+		this.cache = { key, canvas: out, x0, y0, w: x1 - x0, h: y1 - y0 };
+		this.paintLight(ctx, this.cache, dark);
+	}
+	paintLight(ctx, c, dark) {
+		ctx.save();
+		ctx.imageSmoothingEnabled = true;
+		ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over';
+		// the jittered taps, a quarter size, read as a fine grain; a touch of blur smooths it as the shader's full-size noise does
+		ctx.filter = `blur(${(0.6 / OIL_S).toFixed(1)}px)`;
+		ctx.drawImage(c.canvas, c.x0, c.y0, c.w, c.h);
+		ctx.restore();
+	}
+}
+
+// 27. Dither (dither/index.html): every effect is painted as smooth ink into a buffer of 2 px cells, then thresholded
+// against an 8×8 Bayer matrix: on or off, never in between, so as ink thins the pattern opens up dot by dot. A deleted
+// letter slumps into a puddle and dissolves, shedding a few drips, and a jump or Enter smears a streak. The caret is a
+// slab of ink that glides, squashes while a key is held and swells with each letter, more as typing speeds up.
+// (The original also splashes ink under every letter typed; here the caret's own squash and swell answer instead.)
+const DITHER_CELL = 2;
+const DITHER_BAYER = Uint8Array.from(
+	[0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+		3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21],
+	(v) => Math.round(((v + 0.5) / 64) * 255));
+const ditherEase = (x) => 1 - (1 - x) ** 3;
+const rndIn = (a, b) => a + Math.random() * (b - a);
+
+class DitherCaret extends FxBase {
+	constructor() { super(); this.cv = {}; this.reset(); }
+	reset() {
+		this.t0 = 0; this.have = false; this.last = 0;
+		this.splashes = []; this.crumbs = []; this.streaks = [];
+		this.hx = 0; this.hy = 0; this.tx = 0; this.ty = 0;
+		this.press = 0; this.pressV = 0; this.bulge = 0; this.bulgeV = 0; this.combo = 0; this.lastKey = -1e9;
+	}
+	shift(dy) {
+		for (const s of this.splashes) { s.y += dy; for (const d of s.drops) { d.y += dy; d.py += dy; } }
+		for (const c of this.crumbs) c.y += dy;
+		for (const k of this.streaks) { k.y0 += dy; k.y1 += dy; }
+		this.hy += dy; this.ty += dy; this.prev.y += dy;
+	}
+	tint(dark, theme) { return theme?.text || (dark ? WHITE : BLACK); }
+	// a drop of ink lands: a flattened ring runs out along the page, droplets jump and fall back
+	splash(x, y, power, drops, delay, s) {
+		if (this.splashes.length > 90) this.splashes.shift();
+		this.splashes.push({
+			x, y, t: -delay, power, life: 0.38 + 0.14 * power, R: (7 + 9 * power) * s,
+			drops: Array.from({ length: drops }, () => {
+				const a = -Math.PI / 2 + rndIn(-1.2, 1.2), sp = rndIn(70, 190) * Math.sqrt(power) * s;
+				return { x, y, px: x, py: y, vx: Math.cos(a) * sp * 1.2, vy: Math.sin(a) * sp, r: rndIn(0.9, 1.9) * (0.8 + 0.25 * power) * s, dead: false };
+			}),
+		});
+	}
+	draw(ctx, nowMs, f, k) {
+		const was = { ...this.prev }, had = this.have;
+		const { tn, dt: rawDt } = this.step(nowMs, f, k);
+		const dt = Math.min(rawDt, 0.05);
+		const fs = textSize(f), s = clamp(fs / 18, 0.6, 1.6), h = f.r.h, cw = Math.max(4, f.cw || fs * 0.55);
+		const nx = f.r.x, ny = f.r.y + h / 2, foot = f.r.y + h * 0.92;
+		const near = f.near ? f.near(8) : [];
+		this.font = near[0]?.font || `400 ${fs}px ${f.fontFamily || 'system-ui, sans-serif'}`;
+		if (!had) { this.hx = this.tx = nx; this.hy = this.ty = ny; }
+
+		// typing doesn't splash under the caret: the slab itself answers, swelling more as a combo builds
+		if (k.wrote > 0) {
+			const runes = Array.from(k.typed || '');
+			if (runes.includes('\n')) {
+				this.streaks.push({ x0: this.hx, y0: this.hy, x1: nx, y1: ny, t: 0, life: 0.3 });
+				this.bulgeV = Math.min(this.bulgeV + 5, 7);
+			} else if (k.wrote > 3) {
+				this.bulgeV = Math.min(this.bulgeV + 5, 7);
+			} else {
+				this.combo = tn - this.lastKey < 190 ? Math.min(this.combo + 1, 14) : Math.max(0, this.combo - 4);
+				this.lastKey = tn;
+				this.bulgeV = Math.min(this.bulgeV + 1.5 + this.combo * 0.15, 6);
+			}
+		} else if (k.erased > 0) {
+			// a deleted letter squashes into a puddle and dissolves, shedding a few drips
+			goneLetters(ctx, f, k).slice(0, 160).forEach((g, i) => {
+				const delay = Math.min(0.35, i * 0.012);
+				this.crumbs.push({ c: g.ch, x: g.x + g.w / 2, y: ny, t: -delay, life: rndIn(0.42, 0.55), drift: rndIn(-6, 6) * s });
+				if (i < 3 || i % 5 === 0) this.splash(g.x + g.w / 2, foot, 0.55, 3, delay + 0.05, s);
+			});
+		} else if (had && !k.edited) {
+			const dx = nx - was.x, dy = f.r.y - was.y, jump = Math.hypot(dx, dy);
+			if ((Math.abs(dy) > h * 0.9 && jump > cw * 2) || jump > cw * 12) {
+				this.streaks.push({ x0: this.hx, y0: this.hy, x1: nx, y1: ny, t: 0, life: 0.3 });
+			}
+		}
+		this.tx = nx; this.ty = ny;
+
+		const pressGoal = KEY_HELD ? 1 : 0;
+		substep(dt, (hh) => {
+			const fol = 1 - Math.exp(-46 * hh);
+			this.hx += (this.tx - this.hx) * fol; this.hy += (this.ty - this.hy) * fol;
+			// press: ω 30, ζ 0.5. A little bounce on release is what makes a key feel like a key
+			this.pressV += (900 * (pressGoal - this.press) - 30 * this.pressV) * hh; this.press += this.pressV * hh;
+			this.bulgeV += (-700 * this.bulge - 2 * 0.35 * 26.5 * this.bulgeV) * hh; this.bulge += this.bulgeV * hh;
+			for (const sp of this.splashes) {
+				sp.t += hh;
+				if (sp.t < 0) continue;
+				for (const d of sp.drops) {
+					if (d.dead) continue;
+					d.px = d.x; d.py = d.y;
+					d.vy += 1300 * s * hh; d.vx *= Math.exp(-1.5 * hh);
+					d.x += d.vx * hh; d.y += d.vy * hh;
+					if (d.vy > 0 && d.y >= sp.y) {          // it lands: a tiny secondary splash
+						d.dead = true;
+						if (d.r > 1.1 * s && this.splashes.length < 90) this.splashes.push({ x: d.x, y: sp.y, t: 0, power: 0.3, life: 0.26, R: 4 * s + d.r * 2, drops: [] });
+					}
+				}
+			}
+			for (const c of this.crumbs) c.t += hh;
+			for (const st of this.streaks) st.t += hh;
+		});
+		this.splashes = this.splashes.filter((sp) => !(sp.t > sp.life && sp.drops.every((d) => d.dead)));
+		this.crumbs = this.crumbs.filter((c) => c.t <= c.life);
+		this.streaks = this.streaks.filter((st) => st.t <= st.life);
+		const moving = Math.abs(this.tx - this.hx) > 0.02 || Math.abs(this.ty - this.hy) > 0.02;
+		if (!moving) { this.hx = this.tx; this.hy = this.ty; }
+		const springing = Math.abs(this.press - pressGoal) > 0.002 || Math.abs(this.pressV) > 0.02 || Math.abs(this.bulge) > 0.002 || Math.abs(this.bulgeV) > 0.02;
+		if (!springing) { this.press = pressGoal; this.pressV = 0; this.bulge = 0; this.bulgeV = 0; }
+
+		const ink = f.theme?.text || (f.dark ? WHITE : BLACK);
+		const alive = this.splashes.length > 0 || this.crumbs.length > 0 || this.streaks.length > 0;
+		if (alive) this.drawDither(ctx, f, ink, fs, cw, h);
+		this.drawSlab(ctx, f, ink, fs, h);
+		return moving || springing || alive ? 'raf' : 'idle';
+	}
+	drawDither(ctx, f, ink, fs, cw, h) {
+		let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+		const add = (x0, y0, x1, y1) => { bx0 = Math.min(bx0, x0); by0 = Math.min(by0, y0); bx1 = Math.max(bx1, x1); by1 = Math.max(by1, y1); };
+		for (const sp of this.splashes) {
+			add(sp.x - sp.R - 6, sp.y - sp.R * 0.5 - 6, sp.x + sp.R + 6, sp.y + sp.R * 0.5 + 6);
+			for (const d of sp.drops) if (!d.dead) add(Math.min(d.x, d.px) - 4, Math.min(d.y, d.py) - 4, Math.max(d.x, d.px) + 4, Math.max(d.y, d.py) + 4);
+		}
+		for (const c of this.crumbs) add(c.x - cw * 1.6, c.y - h * 0.7, c.x + cw * 1.6, c.y + h * 0.8);
+		for (const k of this.streaks) add(Math.min(k.x0, k.x1) - h, Math.min(k.y0, k.y1) - h, Math.max(k.x0, k.x1) + h, Math.max(k.y0, k.y1) + h);
+		const C = DITHER_CELL;
+		// whole cells, so the Bayer pattern stays put on the page instead of swimming with the box
+		const gx0 = Math.floor(bx0 / C), gy0 = Math.floor(by0 / C);
+		const gw = Math.min(1200, Math.ceil(bx1 / C) - gx0), gh = Math.min(800, Math.ceil(by1 / C) - gy0);
+		if (gw <= 0 || gh <= 0) return;
+		const src = scratchCanvas(this.cv, 'src', gw, gh);
+		const sx = src.getContext('2d', { willReadFrequently: true });
+		sx.setTransform(1 / C, 0, 0, 1 / C, -gx0, -gy0);           // paint in page css px
+		sx.fillStyle = '#000'; sx.strokeStyle = '#000'; sx.lineCap = 'round'; sx.lineJoin = 'round';
+		for (const k of this.streaks) {
+			const p = clamp01(k.t / k.life), e = ditherEase(p);
+			// the tail retracts into the caret as the streak dies
+			const tx = k.x0 + (k.x1 - k.x0) * e, ty = k.y0 + (k.y1 - k.y0) * e;
+			const dx = k.x1 - tx, dy = k.y1 - ty, l = Math.hypot(dx, dy);
+			if (l < 0.5) continue;
+			const nx = -dy / l, ny = dx / l, w1 = h * 0.32, w0 = 0.6;
+			sx.globalAlpha = 0.9 * (1 - p) ** 1.4;
+			sx.beginPath();
+			sx.moveTo(tx + nx * w0, ty + ny * w0); sx.lineTo(k.x1 + nx * w1, k.y1 + ny * w1);
+			sx.lineTo(k.x1 - nx * w1, k.y1 - ny * w1); sx.lineTo(tx - nx * w0, ty - ny * w0);
+			sx.closePath(); sx.fill();
+		}
+		for (const sp of this.splashes) {
+			if (sp.t < 0) continue;
+			const p = clamp01(sp.t / sp.life), e = ditherEase(p), sc = sp.R / (7 + 9 * sp.power) || 1;
+			// the impact: a dense blot at the foot of the letter that soaks away fast
+			const blot = (1 - p) ** 2.4 * Math.min(1, sp.power + 0.2);
+			if (blot > 0.02) {
+				sx.globalAlpha = blot;
+				sx.beginPath(); sx.ellipse(sp.x, sp.y, (3 + 4 * e * sp.power) * sc, (1.2 + 0.6 * e) * sc, 0, 0, Math.PI * 2); sx.fill();
+			}
+			// the ring: an ellipse lying on the page, thinning as it runs out
+			const R = 2 * sc + sp.R * e;
+			sx.globalAlpha = (1 - p) ** 1.1;
+			sx.lineWidth = (1.2 + 3.2 * (1 - p) * Math.min(1.4, sp.power)) * sc;
+			sx.beginPath(); sx.ellipse(sp.x, sp.y, R, R * 0.28, 0, 0, Math.PI * 2); sx.stroke();
+			// droplets, motion-blurred along their flight
+			for (const d of sp.drops) {
+				if (d.dead) continue;
+				sx.globalAlpha = 0.95;
+				sx.lineWidth = d.r * 2;
+				sx.beginPath(); sx.moveTo(d.px, d.py); sx.lineTo(d.x, d.y); sx.stroke();
+			}
+		}
+		if (this.crumbs.length) {
+			sx.font = this.font; sx.textAlign = 'center'; sx.textBaseline = 'middle';
+			for (const c of this.crumbs) {
+				if (c.t < 0) { sx.globalAlpha = 1; sx.fillText(c.c, c.x, c.y); continue; }
+				const p = clamp01(c.t / c.life);
+				const foot = c.y + fs * 0.5;
+				// the letter slumps onto its foot and spreads into a puddle while it dissolves
+				sx.save();
+				sx.translate(c.x + c.drift * p, foot);
+				sx.scale(1 + 0.45 * p, Math.max(0.05, 1 - 0.85 * ditherEase(p)));
+				sx.globalAlpha = (1 - p) ** 0.9;
+				sx.fillText(c.c, 0, c.y - foot);
+				sx.restore();
+				sx.globalAlpha = 0.85 * Math.sin(Math.PI * p);
+				sx.beginPath(); sx.ellipse(c.x + c.drift * p, foot, cw * (0.35 + 0.5 * p), 1.2 + p * 1.4, 0, 0, Math.PI * 2); sx.fill();
+			}
+		}
+		// threshold against the Bayer matrix: on or off, never in between
+		const inkC = TUNE ? tunedCol(ink, TUNE) : ink;
+		const a = sx.getImageData(0, 0, gw, gh).data;
+		const out = scratchCanvas(this.cv, 'out', gw, gh);
+		const ox = out.getContext('2d', { willReadFrequently: true });
+		const img = ox.createImageData(gw, gh), o = img.data;
+		const alpha = Math.round(255 * clamp01(inkC.a ?? 1));
+		for (let y = 0; y < gh; y++) {
+			const row = ((gy0 + y) & 7) * 8;
+			for (let x = 0; x < gw; x++) {
+				const i = (y * gw + x) * 4;
+				if (a[i + 3] > DITHER_BAYER[row + ((gx0 + x) & 7)]) { o[i] = inkC.r; o[i + 1] = inkC.g; o[i + 2] = inkC.b; o[i + 3] = alpha; }
+			}
+		}
+		ox.putImageData(img, 0, 0);
+		ctx.save();
+		ctx.imageSmoothingEnabled = false;
+		ctx.drawImage(out, gx0 * C, gy0 * C, gw * C, gh * C);
+		ctx.restore();
+	}
+	// a solid slab of ink that squashes onto its foot and swells with each splash
+	drawSlab(ctx, f, ink, fs, h) {
+		const BW = Math.max(3, fs * 0.2), BH = h;
+		const pw = BW * (1 + 1.0 * this.press + 0.7 * this.bulge), ph = BH * (1 - 0.24 * this.press + 0.1 * this.bulge);
+		const x = this.hx - pw / 2, y = this.hy + BH / 2 - ph;
+		ctx.save();
+		if (!f.dark) {
+			ctx.shadowColor = 'rgba(14, 16, 26, 0.22)';
+			ctx.shadowBlur = 4; ctx.shadowOffsetX = 0.6; ctx.shadowOffsetY = 2;
+		}
+		fillRectR(ctx, x, y, pw, ph, ink, Math.min(pw / 2, 2));
+		ctx.restore();
+	}
+}
+
+// ---- Letter bounce (the pastel style of typing-animations' zig/src/main.zig) --------
+//
+// A modifier for every caret that leaves the letters to the DOM (not Wind or Jelly Line, which move letters
+// themselves). The letter just typed stamps in: a quick drop, stretched, then it lands, squashes and wobbles back to
+// shape. A small jolt runs back along the line from it, bigger as typing speeds up, and a delete jolts it too. A letter
+// is handed to the canvas only while it moves, drawn on the baseline the DOM measures, so it is given back exactly
+// where it was. Offsets count letters back from the caret, so they follow the line as you type.
+const BOUNCE_FALL = 0.05, BOUNCE_POP = 0.55, BOUNCE_WAVE = 0.55;
+// the jolt is 2.5× the sample's: its ratios were set on 56 px type, and at a note's size it stayed under a pixel
+const BOUNCE_JOLT = 2.5;
+const BOUNCE_SKIP = new Set(['wind', 'jellyLine']);
+
+class LetterBounce {
+	constructor() { this.reset(); }
+	reset() { this.stamps = []; this.waves = []; this.last = 0; this.combo = 0; this.lastType = -1e9; this.prev = null; }
+	alive() { return this.stamps.length > 0 || this.waves.length > 0; }
+	shift(dy) { if (this.prev) this.prev.y += dy; }
+	waveDy(off) {
+		let dy = 0;
+		for (const w of this.waves) {
+			const d = Math.abs(off - w.off);
+			if (d > 16) continue;
+			const tt = w.t - d * 0.016;
+			if (tt <= 0) continue;
+			dy -= w.amp * Math.exp(-d * 0.2) * Math.exp(-tt * 11) * Math.sin(tt * 36);
+		}
+		return dy;
+	}
+	draw(ctx, nowMs, f, k, hideRanges) {
+		const dt = this.last ? clamp((nowMs - this.last) / 1000, 0, 0.05) : 0.016;
+		this.last = nowMs;
+		const u = f.r.h / 68, was = this.prev;
+		this.prev = { x: f.r.x, y: f.r.y };
+		if (k.wrote > 0) {
+			const runes = Array.from(k.typed || '');
+			if (runes.includes('\n') || k.wrote > 3) { this.stamps = []; this.waves = []; }
+			else {
+				for (const s of this.stamps) s.off -= k.wrote;
+				for (const w of this.waves) w.off -= k.wrote;
+				this.combo = nowMs - this.lastType < 260 ? this.combo + 1 : 1;
+				this.lastType = nowMs;
+				const c = runes[runes.length - 1] || ' ';
+				if (!/\s/.test(c)) {
+					if (this.stamps.length >= 24) this.stamps.shift();
+					this.stamps.push({ off: -1, t: 0 });
+				}
+				if (this.waves.length >= 6) this.waves.shift();
+				this.waves.push({ off: -1, t: 0, amp: (c === ' ' ? 2.5 : 4 + Math.min(this.combo, 12) * 0.15) * u * BOUNCE_JOLT });
+			}
+		} else if (k.erased > 0) {
+			if (k.dir < 0) {
+				for (const s of this.stamps) s.off += k.erased;
+				for (const w of this.waves) w.off += k.erased;
+				this.stamps = this.stamps.filter((s) => s.off < 0);
+			}
+			if (this.waves.length >= 6) this.waves.shift();
+			this.waves.push({ off: -1, t: 0, amp: 5 * u * BOUNCE_JOLT });
+			this.combo = 0;
+		} else if (was && !k.edited && (Math.abs(f.r.x - was.x) > 1 || Math.abs(f.r.y - was.y) > 1)) {
+			this.stamps = []; this.waves = [];
+		}
+		for (const s of this.stamps) s.t += dt;
+		for (const w of this.waves) w.t += dt;
+		this.stamps = this.stamps.filter((s) => s.t < BOUNCE_POP);
+		this.waves = this.waves.filter((w) => w.t < BOUNCE_WAVE);
+		if (!this.alive() || !f.near) return false;
+		const glow = document.body.classList.contains('cfx2-oil-glow');
+		for (const gl of f.near(20)) {
+			const st = this.stamps.find((s) => s.off === gl.off);
+			const dy = this.waves.length ? this.waveDy(gl.off) : 0;
+			if (!st && Math.abs(dy) < 0.05) continue;
+			let sx = 1, sy = 1, py = 0;
+			if (st) {
+				if (st.t < BOUNCE_FALL) {
+					const kf = st.t / BOUNCE_FALL;
+					py = -16 * u * (1 - kf) * (1 - kf); sx = 0.88; sy = 1.14;
+				} else {
+					const t = st.t - BOUNCE_FALL, e = Math.exp(-12 * t) * Math.cos(30 * t);
+					sy = 1 - 0.24 * e; sx = 1 + 0.18 * e;
+				}
+			}
+			hideGlyph(ctx, f, gl, hideRanges);
+			const fill = gl.color || cssCol(f.theme?.text || (f.dark ? WHITE : BLACK));
+			ctx.save();
+			if (glow) { ctx.shadowColor = cssCol(withAlpha(parseCssCol(fill) || WHITE, 0.4)); ctx.shadowBlur = (gl.size || 16) * 0.2; }
+			paintGlyph(ctx, f, gl, 0, py + dy, fill, 1, sx, sy);
+			ctx.restore();
+		}
+		return true;
+	}
+}
+
+// ---- Registry of all 27 Carets ------------------------------------------------
 
 const CARET_SPECS = [
 	{ name: 'Slime', tag: 'SDF Jelly', make: () => new SlimeCaret() },
@@ -3689,6 +4616,9 @@ const CARET_SPECS = [
 	{ name: 'Marine', tag: 'Doom', make: () => new MarineCaret() },
 	{ name: 'ink', label: 'Ink', tag: 'ASCII', make: () => new InkCaret(true) },
 	{ name: 'lockOn', label: 'Lock-on', tag: 'Brackets', make: () => new InkCaret(false) },
+	{ name: 'prism', label: 'Prism', tag: 'Light', make: () => new OilCaret(true) },
+	{ name: 'flare', label: 'Flare', tag: 'Spectrum', make: () => new OilCaret(false) },
+	{ name: 'dither', label: 'Dither', tag: '1-bit', make: () => new DitherCaret() },
 ];
 
 function findCaretSpec(name) {
@@ -4354,7 +5284,7 @@ class ConfettiSystem {
 // ---- Main Thymer AppPlugin -----------------------------------------------------------
 
 class Plugin extends AppPlugin {
-	cfg = { caret: 'Slime', jelly: true, sleep: true, sleepAfterMs: 5000, kawaiiMode: 'auto', uwuMode: 'auto', tune: {} };
+	cfg = { caret: 'Slime', jelly: true, bounce: true, sleep: true, sleepAfterMs: 5000, kawaiiMode: 'auto', uwuMode: 'auto', tune: {} };
 	canvas = null;
 	ctx = null;
 	caretStyle = null;
@@ -4368,6 +5298,7 @@ class Plugin extends AppPlugin {
 
 	carets = new Map();
 	smear = new SmearBody();
+	bounce = new LetterBounce();
 	sleeper = new Sleeper();
 	gaze = new GazeTracker();
 	confetti = new ConfettiSystem();
@@ -4400,8 +5331,9 @@ class Plugin extends AppPlugin {
 		const cap = { capture: true, passive: true };
 
 		listen(document, 'keydown', (e) => {
-			if (!this.caretEl || document.querySelector(MODAL_SEL)) return;
 			const key = e.key || '';
+			if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(key) && !e.metaKey && !e.ctrlKey) KEY_HELD = true;
+			if (!this.caretEl || document.querySelector(MODAL_SEL)) return;
 			if (key === 'Backspace' || key === 'Delete') {
 				this.capturePreDelete(e);
 			} else if (key === 'Enter' && !e.ctrlKey && !e.metaKey) {
@@ -4418,7 +5350,8 @@ class Plugin extends AppPlugin {
 			requestAnimationFrame(() => this.sample(true));
 		}, cap);
 
-		listen(document, 'keyup', () => requestAnimationFrame(() => this.sample(false)), cap);
+		listen(document, 'keyup', () => { KEY_HELD = false; requestAnimationFrame(() => this.sample(false)); }, cap);
+		listen(window, 'blur', () => { KEY_HELD = false; }, cap);
 		listen(document, 'click', () => requestAnimationFrame(() => this.sample(false)), cap);
 		listen(document, 'selectionchange', () => {
 			this.placePageCaret();
@@ -4453,6 +5386,7 @@ class Plugin extends AppPlugin {
 		this.ui.addCommandPaletteCommand({ label: 'CaretFx-v2: open settings', icon: 'ti-palette', onSelected: () => this.openPage() });
 		this.ui.addCommandPaletteCommand({ label: 'CaretFx-v2: next caret', icon: 'ti-cursor-text', onSelected: () => this.nextCaret() });
 		this.ui.addCommandPaletteCommand({ label: 'CaretFx-v2: toggle jelly', icon: 'ti-droplet', onSelected: () => this.update({ jelly: !this.cfg.jelly }) });
+		this.ui.addCommandPaletteCommand({ label: 'CaretFx-v2: toggle letter bounce', icon: 'ti-letter-case', onSelected: () => this.update({ bounce: !this.cfg.bounce }) });
 		this.ui.addCommandPaletteCommand({ label: 'CaretFx-v2: toggle sleepy caret', icon: 'ti-bed', onSelected: () => this.update({ sleep: !this.cfg.sleep }) });
 		this.ui.addCommandPaletteCommand({ label: 'CaretFx-v2: next Kawaii / UwU mode', icon: 'ti-mood-happy', onSelected: () => this.nextSubMode() });
 
@@ -4475,7 +5409,7 @@ class Plugin extends AppPlugin {
 		this.canvas?.remove();
 		this.caretStyle?.remove();
 		this.confetti.clear();
-		document.body.classList.remove('cfx2-caret-off');
+		document.body.classList.remove('cfx2-caret-off', 'cfx2-oil-glow');
 		this.closePage();
 	}
 
@@ -4485,11 +5419,12 @@ class Plugin extends AppPlugin {
 		let custom = {};
 		try { custom = this.getConfiguration()?.custom || {}; } catch (e) { custom = {}; }
 		const choices = loadChoices();
-		const merged = { caret: 'Slime', jelly: true, sleep: true, sleepAfterMs: 5000, kawaiiMode: 'auto', uwuMode: 'auto', ...custom, ...choices };
+		const merged = { caret: 'Slime', jelly: true, bounce: true, sleep: true, sleepAfterMs: 5000, kawaiiMode: 'auto', uwuMode: 'auto', ...custom, ...choices };
 		const spec = findCaretSpec(merged.caret);
 		this.cfg = {
 			caret: spec.name,
 			jelly: !!merged.jelly,
+			bounce: merged.bounce !== false,
 			sleep: merged.sleep !== false,
 			sleepAfterMs: clamp(Number(merged.sleepAfterMs) || 5000, 1000, 120000),
 			kawaiiMode: KAWAII_MODES.some((m) => m.id === merged.kawaiiMode) ? merged.kawaiiMode : 'auto',
@@ -4511,6 +5446,7 @@ class Plugin extends AppPlugin {
 			this.clearHiddenGlyphs();
 			this.activeCaret().reset();
 			this.smear.reset();
+			this.bounce.reset();
 			this.sleeper.wake();
 			this.gaze.reset();
 		}
@@ -4551,6 +5487,7 @@ class Plugin extends AppPlugin {
 		this.clearHiddenGlyphs();
 		for (const inst of this.carets.values()) inst.reset();
 		this.smear.reset();
+		this.bounce.reset();
 		this.sleeper.wake();
 		this.gaze.reset();
 		this.rowSnap = null;
@@ -4996,6 +5933,7 @@ class Plugin extends AppPlugin {
 			if (Math.abs(dy) > 0.5) {
 				this.activeCaret().shift(dy);
 				this.smear.shift(dy);
+				this.bounce.shift(dy);
 				this.sleeper.shift(dy);
 				this.confetti.shift(dy);
 			}
@@ -5059,6 +5997,8 @@ class Plugin extends AppPlugin {
 		const ctx = this.ctx;
 		if (!ctx) return;
 		ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+		// Prism and Flare: on black every letter glows softly (plugin.css)
+		document.body.classList.toggle('cfx2-oil-glow', !!this.dark && (this.cfg.caret === 'prism' || this.cfg.caret === 'flare'));
 
 		const nowMs = performance.now();
 		const winBounds = { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
@@ -5150,6 +6090,11 @@ class Plugin extends AppPlugin {
 		} else if (isTorch && inScratch && clip) {
 			ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.w, clip.h); ctx.clip();
 		}
+		// letters bounce under the caret, so it is drawn after them
+		let bounceRate = 'idle';
+		if (this.cfg.bounce && !BOUNCE_SKIP.has(spec.name)) {
+			if (this.bounce.draw(ctx, nowMs, f, k, hideRanges)) bounceRate = 'raf';
+		} else this.bounce.reset();
 		const breath = this.cfg.sleep ? this.sleeper.breathe(nowMs, f) : null;
 		const tune = this.tuneFor(spec.name);
 		const drawBody = () => {
@@ -5178,7 +6123,7 @@ class Plugin extends AppPlugin {
 			confettiRate = this.confetti.draw(ctx, nowMs, clip || winBounds);
 		}
 
-		const needRaf = f.jelly !== null || fxRate === 'raf' || confettiRate === 'raf' || this.gaze.settling();
+		const needRaf = f.jelly !== null || fxRate === 'raf' || bounceRate === 'raf' || confettiRate === 'raf' || this.gaze.settling();
 		const need30 = fxRate === '30' || sleepRate === '30';
 		if (needRaf) {
 			this.kick();
@@ -5187,7 +6132,7 @@ class Plugin extends AppPlugin {
 		}
 	}
 
-	// ---- Settings Page with Scratch Pad & 24 Live Tiles ---------------------------------
+	// ---- Settings Page with Scratch Pad & Live Tiles ---------------------------------
 
 	async openPage() {
 		const panel = this.ui.getActivePanel() || await this.ui.createPanel();
@@ -5202,7 +6147,7 @@ class Plugin extends AppPlugin {
 		const html = (h) => { const t = document.createElement('div'); t.innerHTML = h; return t.firstElementChild; };
 		host.innerHTML = `<div class="cfx2-scroll"><div class="cfx2-page">
 <div class="cfx2-hero">
-  <div><h1>CaretFx-v2</h1><p>24 carets ported from Ryudit. Click any live tile to switch or type below to test it right here.</p></div>
+  <div><h1>CaretFx-v2</h1><p>${CARET_SPECS.length} carets, from Ryudit and the text typing samples. Click any live tile to switch or type below to test it right here.</p></div>
   <div class="cfx2-pill"><span class="cfx2-pill-dot"></span><span class="cfx2-pill-name"></span></div>
 </div>
 <div class="cfx2-label">Try it</div>
@@ -5212,7 +6157,7 @@ class Plugin extends AppPlugin {
 <div class="cfx2-opts"></div>
 <button class="cfx2-taskdemo" type="button"><span class="cfx2-taskbox"></span><span class="cfx2-tasklabel">Tick this test task to launch Confetti</span></button>
 <div class="cfx2-subwrap"><div class="cfx2-subhead"><span class="cfx2-subtitle"></span><span class="cfx2-subhint">Auto reacts to typing, speed, punctuation, erase &amp; jumps</span></div><div class="cfx2-submodes"></div></div>
-<div class="cfx2-label">Carets (24)</div>
+<div class="cfx2-label">Carets (${CARET_SPECS.length})</div>
 <div class="cfx2-tiles"></div>
 </div></div>`;
 		const root = host.querySelector('.cfx2-page');
@@ -5235,6 +6180,7 @@ class Plugin extends AppPlugin {
 		for (const [key, title, desc] of [
 			['jelly', 'Jelly stretch', 'Two-face spring smear & tapered tail on every caret (except Slime & Line)'],
 			['sleep', 'Sleepy caret', 'Breathes and floats z\'s after 5 seconds of rest'],
+			['bounce', 'Letter bounce', 'Each letter stamps in and a little jolt runs back along the line (not with Wind & Jelly Line)'],
 		]) {
 			const sw = html(`<button class="cfx2-opt" role="switch" data-key="${key}"><span><span class="cfx2-opt-name"></span><span class="cfx2-opt-note"></span></span><span class="cfx2-sw"></span></button>`);
 			sw.querySelector('.cfx2-opt-name').textContent = title;

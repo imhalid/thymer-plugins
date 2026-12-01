@@ -184,6 +184,10 @@ def copy_theme(app):
         if not comps:
             continue
         sel = ','.join(c.replace(own, '[data-theme="%s"]' % THEME) for c in comps)
+        # Dark Paper paints every sidebar icon one colour with !important, which beats the colour picked for a
+        # collection or page (.sidebar-item-color-red .sidebar-item-icon and so on). Leave those to Thymer.
+        sel = re.sub(r'(?<![\w-])\.sidebar-item-icon\b', '.sidebar-item:not([class*="sidebar-item-color-"]) .sidebar-item-icon', sel) \
+            if 'color' in body and '!important' in body else sel
         body = re.sub(r'url\((["\']?)\./', r'url(\1/css/', recolor_body(body))
         rule = '%s{%s}' % (sel, body)
         for at in reversed(ctx):

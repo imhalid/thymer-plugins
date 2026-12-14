@@ -4,7 +4,7 @@
   "icon": "ti-cursor-text",
   "off": false,
   "item_name": "Note",
-  "description": "27 physics and reactive carets: 24 ported from Ryudit (Slime, Mizan, CRT, Back-man, Portal, Marine, Ink, Lock-on, and more) and Prism, Flare and Dither from the text typing samples",
+  "description": "Focused physics caret for Thymer: Slime-Man (firm SDF Slime + Back-man letter eater on erase), standalone firm Slime, and Back-man",
   "show_sidebar_items": true,
   "show_cmdpal_items": true,
   "views": [],
@@ -18,12 +18,12 @@
     "sidebar": false
   },
   "custom": {
-    "caret": "Slime",
+    "caret": "SlimeMan",
+    "firmness": 0.68,
     "jelly": true,
+    "bounce": true,
     "sleep": true,
-    "sleepAfterMs": 5000,
-    "kawaiiMode": "auto",
-    "uwuMode": "auto"
+    "sleepAfterMs": 5000
   },
   "home": false
 }

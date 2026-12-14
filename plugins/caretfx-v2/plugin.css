@@ -238,71 +238,55 @@
   transform: scale(1.08);
 }
 
-/* Contextual sub-mode strip (shown for Kawaii / UwU) */
-.cfx2-subwrap {
-  display: none;
-  margin-top: 14px;
+/* Slime firmness slider card */
+.cfx2-firm {
   padding: 12px 14px;
   border-radius: 12px;
   background: rgba(127, 127, 127, 0.07);
-  border: 1px solid rgba(127, 127, 127, 0.16);
+  border: 1px solid rgba(127, 127, 127, 0.14);
 }
 
-.cfx2-subwrap.show {
-  display: block;
-}
-
-.cfx2-subhead {
+.cfx2-firm-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
   margin-bottom: 10px;
+}
+
+.cfx2-firm-val {
+  flex: none;
   font-size: 12px;
   font-weight: 600;
-  opacity: 0.85;
-}
-
-.cfx2-subhint {
-  font-size: 11px;
-  font-weight: 500;
-  opacity: 0.58;
-}
-
-.cfx2-submodes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
-.cfx2-submode {
-  all: unset;
-  box-sizing: border-box;
-  padding: 5px 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 9px;
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
+  background: color-mix(in srgb, var(--c2) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c2) 32%, transparent);
+}
+
+.cfx2-firm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cfx2-firm-end {
+  font-size: 11px;
+  opacity: 0.6;
+  flex: none;
+}
+
+.cfx2-firm-range {
+  flex: 1;
+  accent-color: var(--c2);
   cursor: pointer;
-  background: rgba(127, 127, 127, 0.12);
-  border: 1px solid rgba(127, 127, 127, 0.2);
-  transition: background 0.12s, border-color 0.12s, transform 0.1s;
 }
 
-.cfx2-submode:hover {
-  background: rgba(127, 127, 127, 0.2);
-  transform: translateY(-1px);
-}
-
-.cfx2-submode.on {
-  border-color: var(--c2);
-  background: color-mix(in srgb, var(--c2) 20%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--c2) 35%, transparent);
-}
-
-/* 24 Live Animated Tiles */
+/* 3 Live Animated Tiles */
 .cfx2-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 12px;
 }
 
@@ -609,16 +593,8 @@ body.cfx2-caret-off .cfx2-note {
   caret-color: transparent !important;
 }
 
-/* Wind and Jelly Line hide original glyphs via Custom Highlight while Canvas draws them transformed */
+/* Letter Bounce hides original glyphs via Custom Highlight while Canvas draws them transformed */
 ::highlight(cfx2-hide-glyphs) {
   color: transparent !important;
   text-shadow: none !important;
-}
-
-/* Prism and Flare: on black every letter glows softly, as the shader blooms the whole page */
-body.cfx2-oil-glow .line-div,
-body.cfx2-oil-glow .cfx2-line {
-  text-shadow:
-    0 0 0.14em color-mix(in srgb, currentColor 40%, transparent),
-    0 0 0.45em color-mix(in srgb, currentColor 22%, transparent);
 }

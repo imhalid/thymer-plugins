@@ -1,60 +1,86 @@
 /**
- * Smart Dates - date words typed in a line ("yarın sabah", "2 gün önce", "saat 5", "geçen sene aralık", "tomorrow at
- * 3pm", "next monday", "three days after") become Thymer date tags.
+ * Smart Dates - date and time phrases typed in a line ("yarın sabah", "yarin 14:00-16:00", "pazartesiden cumaya",
+ * "15-20 aralık", "bu hafta sonu", "2026 Q2", "saat 5'i çeyrek geçe", "15 dk sonra", "tomorrow at 3pm", "mon-fri")
+ * become Thymer date/range tags.
  *
  * While a line is typed in, the phrases found in it get a dotted underline (::highlight, nothing in the line changes).
  * Once the caret has left the line and Thymer has saved it, each phrase is replaced by a datetime segment. Changing a
  * line the caret is in would race the typing, which is why it waits. Only lines typed in here are changed (not lines
  * written by MCP, imports or other plugins), and a phrase whose tag was removed by hand is left as text in that line.
  *
- * Phrases are turned into the English that Thymer's own date parser reads (DateTime.parseDateTimeString), so a week,
- * a month or a year stays a range there; a time is put on the day with setTime.
+ * Ranges use DateTime.setRangeEnd for native single-tag Thymer ranges; weeks, months and years use Thymer's parser
+ * (DateTime.parseDateTimeString) or exact calendar bounds. Turkish letters (ç, ğ, ı, ö, ş, ü) also match ASCII.
  */
 
 // ---- Phrase finder (pure; no Thymer APIs) ---------------------------------------------------------------------------
 
-const SD_NUM_WORDS = {
-	bir: 1, iki: 2, 'üç': 3, 'dört': 4, 'beş': 5, 'altı': 6, yedi: 7, sekiz: 8, dokuz: 9, on: 10, yirmi: 20, otuz: 30,
-	a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twenty: 20, thirty: 30,
-};
-const SD_NUM = '(\\d{1,3}|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz|an?|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty)';
-const SD_MONTHS = [
-	['ocak', 'january', 'jan'], ['şubat', 'february', 'feb'], ['mart', 'march', 'mar'], ['nisan', 'april', 'apr'],
-	['mayıs', 'may', 'may'], ['haziran', 'june', 'jun'], ['temmuz', 'july', 'jul'], ['ağustos', 'august', 'aug'],
-	['eylül', 'september', 'sep'], ['ekim', 'october', 'oct'], ['kasım', 'november', 'nov'], ['aralık', 'december', 'dec'],
-];
-/** Lookup key for a matched word: lowercase, ı as i (the regexes let ı match i, for text typed without Turkish letters). */
-function sdKey(s) {
-	return String(s).toLowerCase().replace(/ı/g, 'i').replace(/^sept$/, 'sep');
+const SD_FOLD_MAP = { ç: '[çc]', ğ: '[ğg]', ı: '[ıi]', ö: '[öo]', ş: '[şs]', ü: '[üu]' };
+/** Fold Turkish letters to lowercase ASCII for dictionary lookups. */
+function sdFold(s) {
+	return String(s).replace(/İ/g, 'i').toLowerCase()
+		.replace(/ı/g, 'i').replace(/ç/g, 'c').replace(/ğ/g, 'g')
+		.replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u');
 }
+/** Lookup key for a matched word: folded ASCII lowercase, sept -> sep. */
+function sdKey(s) {
+	return sdFold(s).replace(/^sept$/, 'sep');
+}
+/** A regex from a source written in lowercase Turkish: ç/ğ/ı/ö/ş/ü also match ASCII c/g/i/o/s/u. */
+function sdRe(src) {
+	return new RegExp('(?<![\\p{L}\\p{N}])' + src.replace(/[çğıöşü]/g, (c) => SD_FOLD_MAP[c]) + '(?![\\p{L}\\p{N}])', 'giu');
+}
+
+const SD_NUM_WORDS_SRC = {
+	bir: 1, iki: 2, 'üç': 3, 'dört': 4, 'beş': 5, 'altı': 6, yedi: 7, sekiz: 8, dokuz: 9, on: 10,
+	'on bir': 11, 'on iki': 12, 'on üç': 13, 'on dört': 14, 'on beş': 15, 'on altı': 16, 'on yedi': 17, 'on sekiz': 18, 'on dokuz': 19,
+	yirmi: 20, otuz: 30, 'kırk': 40, 'kırk beş': 45, elli: 50, 'altmış': 60,
+	a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+	eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+	twenty: 20, thirty: 30, forty: 40, 'forty-five': 45, fifty: 50, sixty: 60,
+};
+const SD_NUM_WORDS = Object.fromEntries(Object.entries(SD_NUM_WORDS_SRC).map(([k, v]) => [sdFold(k), v]));
+const SD_NUM = '(\\d{1,3}(?:[.,]5)?|on\\s+(?:bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz)|kırk\\s+beş|forty-five|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz|kırk|elli|altmış|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty)';
+
+const SD_MONTHS = [
+	['ocak', 'oca', 'january', 'jan'], ['şubat', 'şub', 'february', 'feb'], ['mart', 'mar', 'march'],
+	['nisan', 'nis', 'april', 'apr'], ['mayıs', 'may'], ['haziran', 'haz', 'june', 'jun'],
+	['temmuz', 'tem', 'july', 'jul'], ['ağustos', 'ağu', 'august', 'aug'], ['eylül', 'eyl', 'september', 'sep'],
+	['ekim', 'eki', 'october', 'oct'], ['kasım', 'kas', 'november', 'nov'], ['aralık', 'ara', 'december', 'dec'],
+];
+const SD_MONTH_EN = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const SD_MONTH_IDX = new Map();
 SD_MONTHS.forEach((names, i) => names.forEach((n) => SD_MONTH_IDX.set(sdKey(n), i)));
-const SD_MONTH = '(ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)';
+const SD_MONTH_FULL = '(ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)';
+const SD_MONTH_WITH_TR_ABBR = '(ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık|oca|şub|nis|haz|tem|ağu|eyl|eki|kas|ara|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)';
+
 const SD_WEEKDAYS_SRC = {
 	pazartesi: 'monday', 'salı': 'tuesday', 'çarşamba': 'wednesday', 'perşembe': 'thursday', cuma: 'friday', cumartesi: 'saturday', pazar: 'sunday',
 	monday: 'monday', tuesday: 'tuesday', wednesday: 'wednesday', thursday: 'thursday', friday: 'friday', saturday: 'saturday', sunday: 'sunday',
 };
-const SD_WEEKDAYS = Object.fromEntries(Object.entries(SD_WEEKDAYS_SRC).map(([k, v]) => [sdKey(k), v]));
-// Turkish case endings a day word may carry ("yarına", "cumadan", "pazartesi günü").
-const SD_TR_SUF = "(?:['’]?(?:ya|ye|yı|yi|da|de|ta|te|dan|den|tan|ten|ki|kü|nın|nin|ın|in|a|e|ı|i|u|ü)(?![\\p{L}\\p{N}]))?";
-const SD_APOS_SUF = "(?:['’]\\p{L}{1,4})?";
-// after an hour the ending is often typed without the apostrophe: "9da", "5te"
-const SD_TIME_SUF = "(?:['’]?(?:da|de|ta|te|dan|den|tan|ten|a|e|ya|ye))?";
+const SD_SHORT_WEEKDAYS_SRC = {
+	pzt: 'monday', sal: 'tuesday', 'çar': 'wednesday', per: 'thursday', cum: 'friday', cmt: 'saturday', paz: 'sunday',
+	mon: 'monday', tue: 'tuesday', tues: 'tuesday', wed: 'wednesday', thu: 'thursday', thur: 'thursday', thurs: 'thursday', fri: 'friday', sat: 'saturday', sun: 'sunday',
+};
+const SD_WEEKDAYS = Object.fromEntries(Object.entries({ ...SD_WEEKDAYS_SRC, ...SD_SHORT_WEEKDAYS_SRC }).map(([k, v]) => [sdFold(k), v]));
+const SD_WD_NUM = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
+
+// Turkish case endings a day word may carry ("yarına", "cumadan", "pazartesinden", "15'inden", "20'sine").
+const SD_TR_SUF = "(?:['’]?(?:ndan|nden|tan|ten|dan|den|ya|ye|yı|yi|da|de|ta|te|ki|kü|nın|nin|ın|in|na|ne|a|e|ı|i|u|ü)(?![\\p{L}\\p{N}]))?";
+const SD_APOS_SUF = "(?:['’]\\p{L}{1,5})?";
+// after an hour the ending is often typed without the apostrophe: "9da", "5te", "14ten", "16ya"
+const SD_TIME_SUF = "(?:['’]?(?:dan|den|tan|ten|da|de|ta|te|ya|ye|a|e))?";
 // part of day -> hour
-const SD_TOD = {
+const SD_TOD_SRC = {
 	sabah: 9, 'öğle': 12, 'öğlen': 12, 'öğleyin': 12, 'öğleden önce': 10, 'öğleden sonra': 15, 'akşam': 19, gece: 22,
 	morning: 9, noon: 12, afternoon: 15, evening: 19, night: 22, midnight: 0,
 };
-const SD_TOD_RE = '(sabah|öğleden önce|öğleden sonra|öğleyin|öğlen|öğle|akşam|gece|morning|noon|afternoon|evening|night|midnight)';
+const SD_TOD = Object.fromEntries(Object.entries(SD_TOD_SRC).map(([k, v]) => [sdFold(k), v]));
+const SD_TOD_RE = '(sabah|öğleden\\s+önce|öğleden\\s+sonra|öğleyin|öğlen|öğle|akşam|gece|morning|noon|afternoon|evening|night|midnight)';
 
 function sdNum(s) {
-	if (/^\d+$/.test(s)) return Number(s);
-	return SD_NUM_WORDS[s] ?? null;
-}
-
-/** A regex from a source written in lowercase Turkish: ı also matches i/I (text is lowercased without İ first). */
-function sdRe(src) {
-	return new RegExp('(?<![\\p{L}\\p{N}])' + src.replace(/ı/g, '[ıi]') + '(?![\\p{L}\\p{N}])', 'giu');
+	const raw = String(s).replace(',', '.');
+	if (/^\d+(?:\.5)?$/.test(raw)) return Number(raw);
+	return SD_NUM_WORDS[sdFold(s).replace(/\s+/g, ' ')] ?? null;
 }
 
 /** 24h hour from a typed hour, am/pm and part of day. A bare 1-6 means the afternoon ("saat 5" is 17:00). */
@@ -63,8 +89,9 @@ function sdHour(h, mer, tod) {
 	if (mer === 'pm' && h < 12) return h + 12;
 	if (mer === 'am') return h === 12 ? 0 : h;
 	if (tod) {
-		if (['akşam', 'evening', 'öğleden sonra', 'afternoon'].includes(tod)) return h < 12 ? h + 12 : h;
-		if (['gece', 'night'].includes(tod)) return h >= 7 && h < 12 ? h + 12 : h === 12 ? 0 : h;
+		const f = sdFold(tod).replace(/\s+/g, ' ');
+		if (['aksam', 'evening', 'ogleden sonra', 'afternoon'].includes(f)) return h < 12 ? h + 12 : h;
+		if (['gece', 'night'].includes(f)) return h >= 7 && h < 12 ? h + 12 : h === 12 ? 0 : h;
 		return h;
 	}
 	if (h >= 1 && h <= 6) return h + 12;
@@ -76,139 +103,325 @@ function sdMer(s) {
 	return s[0].toLowerCase() === 'p' ? 'pm' : 'am';
 }
 
+function sdDaysInMonth(y, mo) { return new Date(y, mo + 1, 0).getDate(); }
+function sdValidYmd(y, mo, d) { return mo >= 0 && mo <= 11 && d >= 1 && d <= sdDaysInMonth(y, mo); }
+function sdYmdOf(date) { return { y: date.getFullYear(), m: date.getMonth(), d: date.getDate() }; }
+function sdAddDaysYmd(ymd, n) { return sdYmdOf(new Date(ymd.y, ymd.m, ymd.d + n)); }
+function sdCmpYmd(a, b) { return (a.y - b.y) || (a.m - b.m) || (a.d - b.d); }
+
+/** Weekend (Sat..Sun) for current (0), next (+1), or last (-1) week. */
+function sdWeekend(now, offsetWeeks) {
+	const dow = (now.getDay() + 6) % 7; // Mon=0..Sat=5, Sun=6
+	const satOff = (5 - dow) + offsetWeeks * 7;
+	const base = sdYmdOf(now);
+	return { ymd: sdAddDaysYmd(base, satOff), rangeEnd: { ymd: sdAddDaysYmd(base, satOff + 1) } };
+}
+
+/** Quarter 1..4 for a year as a 3-month calendar range. */
+function sdQuarter(year, q) {
+	const m0 = (q - 1) * 3, m1 = m0 + 2;
+	return { ymd: { y: year, m: m0, d: 1 }, rangeEnd: { ymd: { y: year, m: m1, d: sdDaysInMonth(year, m1) } } };
+}
+
+/** Resolve a weekday name + qualifier ('last' | '' | 'next') to concrete YMD relative to `now`. */
+function sdWeekdayYmd(now, wdName, q) {
+	const target = SD_WD_NUM[wdName];
+	const cur = now.getDay();
+	const base = sdYmdOf(now);
+	if (q === 'last') {
+		let diff = cur - target;
+		if (diff <= 0) diff += 7;
+		return sdAddDaysYmd(base, -diff);
+	}
+	if (q === 'next') {
+		const monOff = ((now.getDay() + 6) % 7);
+		const nextMon = 7 - monOff;
+		const targetFromMon = (target + 6) % 7;
+		return sdAddDaysYmd(base, nextMon + targetFromMon);
+	}
+	let diff = target - cur;
+	if (diff < 0) diff += 7;
+	return sdAddDaysYmd(base, diff);
+}
+
+/** Compute start+end hours for a time range, handling shared am/pm and afternoon rollover (e.g. "2-4pm", "saat 11-2"). */
+function sdTimeRangePair(h1, m1, mer1, h2, m2, mer2, tod) {
+	if (m1 > 59 || m2 > 59 || h1 > 23 || h2 > 23) return null;
+	let effMer1 = mer1;
+	if (!mer1 && mer2) effMer1 = (mer2 === 'pm' && h1 > h2 && h1 <= 12) ? 'am' : mer2;
+	const sh = sdHour(h1, effMer1, tod);
+	let eh = sdHour(h2, mer2, tod);
+	if (sh === null || eh === null) return null;
+	if (!mer1 && !mer2 && !tod && h2 <= 12 && eh < sh && h2 < 12 && eh + 12 <= 23) eh += 12;
+	return { time: { h: sh, m: m1 }, endTime: { h: eh, m: m2 } };
+}
+
 /**
- * Day rules: each match gives { day: English for Thymer's parser, precise: a single day that can take a time } or
- * { abs: a Date with a time }. `now` is passed in so tests can fix it.
+ * Day rules: each match gives { day?, ymd?, precise?, time?, abs?, rangeEnd?, wd?, noYear?, needsPartner? }.
+ * `now` is passed in so tests can fix it.
  */
 function sdDayRules(now) {
 	const y = now.getFullYear(), mo = now.getMonth();
-	const monStr = (i, year) => `${SD_MONTHS[i][2]} ${year}`;
+	const todayYmd = sdYmdOf(now);
+	const monStr = (i, year) => `${SD_MONTH_EN[i]} ${year}`;
 	const qual = (q) => {
 		if (!q) return '';
-		if (/^(geçen|last|previous)/.test(q)) return 'last';
-		if (/^(bu|this)/.test(q)) return '';
+		const f = sdFold(q);
+		if (/^(gecen|last|previous)/.test(f)) return 'last';
+		if (/^(bu|this)/.test(f)) return '';
 		return 'next';
 	};
 	const unitAgo = (n, unit, past) => {
-		const rel = (u) => `${n} ${u}${n === 1 ? '' : 's'} ${past ? 'ago' : 'from now'}`;
-		if (/^(gün|day)/.test(unit)) return { day: rel('day'), precise: true };
-		if (/^(hafta|week)/.test(unit)) return { day: rel('week') };
-		if (/^(ay|month)/.test(unit)) return { day: rel('month') };
-		if (/^(yıl|sene|year)/.test(unit)) return { day: String(y + (past ? -n : n)) };
-		const ms = /^(saat|hour)/.test(unit) ? 3600e3 : 60e3;
-		return { abs: new Date(now.getTime() + (past ? -1 : 1) * n * ms) };
+		const u = sdFold(unit);
+		if (/^(saat|sa|hour|hr)/.test(u)) return { abs: new Date(now.getTime() + (past ? -1 : 1) * Math.round(n * 60) * 60e3) };
+		if (/^(dakika|dk|min)/.test(u)) return { abs: new Date(now.getTime() + (past ? -1 : 1) * Math.round(n) * 60e3) };
+		if (!Number.isInteger(n)) return null;
+		const rel = (en) => `${n} ${en}${n === 1 ? '' : 's'} ${past ? 'ago' : 'from now'}`;
+		if (/^(gun|day)/.test(u)) return { day: rel('day'), ymd: sdAddDaysYmd(todayYmd, past ? -n : n), precise: true };
+		if (/^(hafta|week)/.test(u)) return { day: rel('week') };
+		if (/^(ay|month)/.test(u)) return { day: rel('month') };
+		if (/^(yil|sene|year)/.test(u)) return { day: String(y + (past ? -n : n)) };
+		return null;
 	};
 	const daySuffix = SD_TR_SUF;
 	return [
+		// Same-month date ranges: "15-20 aralık", "15 - 20 aralık 2026", "15 ile 20 aralık arası", "15-20 dec"
+		[sdRe('(\\d{1,2})(?:st|nd|rd|th)?' + SD_APOS_SUF + '\\s*(?:-|–|—|to|ile)\\s*(\\d{1,2})(?:st|nd|rd|th)?' + SD_APOS_SUF + '\\s+(?:of\\s+)?' + SD_MONTH_WITH_TR_ABBR + '(?:\\s+(\\d{4}))?(?:\\s+arası(?:nda)?)?' + SD_APOS_SUF), (m) => {
+			const i = SD_MONTH_IDX.get(sdKey(m[3])), d1 = +m[1], d2 = +m[2], yr = m[4] ? +m[4] : y;
+			if (i === undefined || d1 >= d2 || !sdValidYmd(yr, i, d1) || !sdValidYmd(yr, i, d2)) return null;
+			return { ymd: { y: yr, m: i, d: d1 }, rangeEnd: { ymd: { y: yr, m: i, d: d2 } } };
+		}],
+		// "dec 15-20", "december 15 - 20, 2026", "dec 15 to 20"
+		[sdRe(SD_MONTH_FULL + '\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:-|–|—|to)\\s*(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?'), (m) => {
+			const i = SD_MONTH_IDX.get(sdKey(m[1])), d1 = +m[2], d2 = +m[3], yr = m[4] ? +m[4] : y;
+			if (i === undefined || d1 >= d2 || !sdValidYmd(yr, i, d1) || !sdValidYmd(yr, i, d2)) return null;
+			return { ymd: { y: yr, m: i, d: d1 }, rangeEnd: { ymd: { y: yr, m: i, d: d2 } } };
+		}],
+		// Quarters: "2026 Q2", "Q2 2026", "2026 2. çeyrek", "2. çeyrek 2026", "bu çeyrek", "gelecek çeyrek", "this/next/last quarter"
+		[sdRe('(?:(\\d{4})\\s+)?q([1-4])(?:\\s+(\\d{4}))?'), (m) => sdQuarter(+(m[1] || m[3] || y), +m[2])],
+		[sdRe('(?:(\\d{4})\\s+)?([1-4])\\.?\\s+çeyrek(?:\\s+(\\d{4}))?' + SD_TR_SUF), (m) => sdQuarter(+(m[1] || m[3] || y), +m[2])],
+		[sdRe('(geçen|gelecek|önümüzdeki|bu|bir sonraki|last|next|this)\\s+(çeyrek|quarter)' + SD_TR_SUF), (m) => {
+			const q = qual(m[1]), curQ = Math.floor(mo / 3) + 1;
+			let targetQ = curQ + (q === 'last' ? -1 : q === 'next' ? 1 : 0), targetY = y;
+			if (targetQ < 1) { targetQ = 4; targetY--; }
+			if (targetQ > 4) { targetQ = 1; targetY++; }
+			return sdQuarter(targetY, targetQ);
+		}],
+		// Weekends: "bu hafta sonu", "hafta sonu", "haftasonu", "gelecek hafta sonu", "next/last/this weekend"
+		[sdRe('(?:(geçen|gelecek|önümüzdeki|haftaya|bu|bir sonraki|last|next|this)\\s+)?(hafta\\s?sonu|weekend)' + SD_TR_SUF), (m) => {
+			const q = m[1] ? qual(m[1]) : '';
+			return sdWeekend(now, q === 'last' ? -1 : q === 'next' ? 1 : 0);
+		}],
+		// Calendar period boundaries: ay sonu / ay başı / yıl sonu / yılbaşı / end of month / end of week / end of year
+		[sdRe('(?:(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+)?(ay\\s+sonu|end\\s+of\\s+(?:the\\s+|this\\s+)?month|eom)' + SD_TR_SUF), (m) => {
+			const q = m[1] ? qual(m[1]) : '';
+			const d = new Date(y, mo + (q === 'last' ? -1 : q === 'next' ? 1 : 0) + 1, 0);
+			return { ymd: sdYmdOf(d), precise: true };
+		}],
+		[sdRe('end\\s+of\\s+(next|last)\\s+month'), (m) => {
+			const d = new Date(y, mo + (qual(m[1]) === 'last' ? -1 : 1) + 1, 0);
+			return { ymd: sdYmdOf(d), precise: true };
+		}],
+		[sdRe('(?:(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+)?(ay\\s+başı|start\\s+of\\s+(?:the\\s+|this\\s+)?month|beginning\\s+of\\s+(?:the\\s+|this\\s+)?month)' + SD_TR_SUF), (m) => {
+			const q = m[1] ? qual(m[1]) : '';
+			const d = new Date(y, mo + (q === 'last' ? -1 : q === 'next' ? 1 : 0), 1);
+			return { ymd: sdYmdOf(d), precise: true };
+		}],
+		[sdRe('(start|beginning)\\s+of\\s+(next|last)\\s+month'), (m) => {
+			const d = new Date(y, mo + (qual(m[2]) === 'last' ? -1 : 1), 1);
+			return { ymd: sdYmdOf(d), precise: true };
+		}],
+		[sdRe('(hafta\\s+başı|start\\s+of\\s+(?:the\\s+|this\\s+)?week)' + SD_TR_SUF), () => {
+			const dow = (now.getDay() + 6) % 7;
+			return { ymd: sdAddDaysYmd(todayYmd, -dow), precise: true };
+		}],
+		[sdRe('(end\\s+of\\s+(?:the\\s+|this\\s+)?week|eow)'), () => {
+			const dow = (now.getDay() + 6) % 7;
+			return { ymd: sdAddDaysYmd(todayYmd, 6 - dow), precise: true };
+		}],
+		[sdRe('(?:(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+)?(yıl\\s+sonu|sene\\s+sonu|end\\s+of\\s+(?:the\\s+|this\\s+)?year|eoy)' + SD_TR_SUF), (m) => {
+			const q = m[1] ? qual(m[1]) : '';
+			return { ymd: { y: y + (q === 'last' ? -1 : q === 'next' ? 1 : 0), m: 11, d: 31 }, precise: true };
+		}],
+		[sdRe('(yıl\\s?başı|new\\s+year(?:\'?s\\s+day)?)' + SD_TR_SUF), () => ({ ymd: { y: y + 1, m: 0, d: 1 }, precise: true })],
 		// 15.12.2025, 15/12/2025 (day first), 2025-12-15
 		[sdRe('(\\d{1,2})[./](\\d{1,2})[./](\\d{4})' + SD_APOS_SUF), (m) => {
-			const d = +m[1], mm = +m[2];
-			if (d < 1 || d > 31 || mm < 1 || mm > 12) return null;
-			return { day: `${m[3]}-${String(mm).padStart(2, '0')}-${String(d).padStart(2, '0')}`, precise: true };
+			const d = +m[1], mm = +m[2], yr = +m[3];
+			if (!sdValidYmd(yr, mm - 1, d)) return null;
+			return { day: `${yr}-${String(mm).padStart(2, '0')}-${String(d).padStart(2, '0')}`, ymd: { y: yr, m: mm - 1, d }, precise: true };
 		}],
-		[sdRe('(\\d{4})-(\\d{2})-(\\d{2})'), (m) => ({ day: `${m[1]}-${m[2]}-${m[3]}`, precise: true })],
-		// 15 aralık 2025, 15 aralık, 15th of december, december 15(th)(, 2025)
-		[sdRe('(\\d{1,2})(?:st|nd|rd|th|\\.)?\\s+(?:of\\s+)?' + SD_MONTH + '(?:\\s+(\\d{4}))?' + SD_APOS_SUF), (m) => {
-			const i = SD_MONTH_IDX.get(sdKey(m[2]));
-			if (i === undefined || +m[1] < 1 || +m[1] > 31) return null;
-			return { day: `${+m[1]} ${SD_MONTHS[i][2]}${m[3] ? ' ' + m[3] : ''}`, precise: true };
+		[sdRe('(\\d{4})-(\\d{2})-(\\d{2})'), (m) => {
+			const yr = +m[1], mm = +m[2], d = +m[3];
+			if (!sdValidYmd(yr, mm - 1, d)) return null;
+			return { day: `${m[1]}-${m[2]}-${m[3]}`, ymd: { y: yr, m: mm - 1, d }, precise: true };
 		}],
-		[sdRe(SD_MONTH + '\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?'), (m) => {
-			const i = SD_MONTH_IDX.get(sdKey(m[1]));
-			if (i === undefined || +m[2] < 1 || +m[2] > 31) return null;
-			return { day: `${SD_MONTHS[i][2]} ${+m[2]}${m[3] ? ' ' + m[3] : ''}`, precise: true };
+		// 15 aralık 2025, 15 aralık, 15 ara, 15th of december, december 15(th)(, 2025)
+		[sdRe('(\\d{1,2})(?:st|nd|rd|th|\\.)?\\s+(?:of\\s+)?' + SD_MONTH_WITH_TR_ABBR + '(?:\\s+(\\d{4}))?' + SD_TR_SUF), (m) => {
+			const i = SD_MONTH_IDX.get(sdKey(m[2])), d = +m[1], yr = m[3] ? +m[3] : y;
+			if (i === undefined || !sdValidYmd(yr, i, d)) return null;
+			return { day: `${d} ${SD_MONTH_EN[i]}${m[3] ? ' ' + m[3] : ''}`, ymd: { y: yr, m: i, d }, noYear: !m[3], precise: true };
+		}],
+		[sdRe(SD_MONTH_FULL + '\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?'), (m) => {
+			const i = SD_MONTH_IDX.get(sdKey(m[1])), d = +m[2], yr = m[3] ? +m[3] : y;
+			if (i === undefined || !sdValidYmd(yr, i, d)) return null;
+			return { day: `${SD_MONTH_EN[i]} ${d}${m[3] ? ' ' + m[3] : ''}`, ymd: { y: yr, m: i, d }, noYear: !m[3], precise: true };
 		}],
 		// geçen sene aralık, gelecek yıl mart, last year december
-		[sdRe('(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+(sene|yıl|year)(?:ın|in|nin)?\\s+' + SD_MONTH + SD_TR_SUF), (m) => {
+		[sdRe('(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+(sene|yıl|year)(?:ın|in|nin)?\\s+' + SD_MONTH_FULL + SD_TR_SUF), (m) => {
 			const i = SD_MONTH_IDX.get(sdKey(m[3]));
 			if (i === undefined) return null;
-			const q = qual(m[1].toLowerCase());
+			const q = qual(m[1]);
 			return { day: monStr(i, q === 'last' ? y - 1 : q === 'next' ? y + 1 : y) };
 		}],
 		// aralık 2025
-		[sdRe(SD_MONTH + '\\s+(\\d{4})' + SD_APOS_SUF), (m) => {
+		[sdRe(SD_MONTH_FULL + '\\s+(\\d{4})' + SD_APOS_SUF), (m) => {
 			const i = SD_MONTH_IDX.get(sdKey(m[1]));
 			return i === undefined ? null : { day: monStr(i, +m[2]) };
 		}],
 		// geçen aralık, gelecek mart, last december, next march (a bare month is too often a plain word: "may", "ekim")
-		[sdRe('(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+' + SD_MONTH + SD_TR_SUF), (m) => {
+		[sdRe('(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+' + SD_MONTH_FULL + SD_TR_SUF), (m) => {
 			const i = SD_MONTH_IDX.get(sdKey(m[2]));
 			if (i === undefined) return null;
-			const q = qual(m[1].toLowerCase());
+			const q = qual(m[1]);
 			const year = q === 'last' ? (i < mo ? y : y - 1) : q === 'next' ? (i > mo ? y : y + 1) : y;
 			return { day: monStr(i, year) };
 		}],
-		// 2 gün önce, üç gün sonra, 3 days ago, three days after, 2 hafta sonra, 2 saat sonra
-		[sdRe(SD_NUM + '\\s+(gün|hafta|ay|yıl|sene|saat|dakika|days?|weeks?|months?|years?|hours?|minutes?)\\s+(önce|sonra|evvel|ago|later|after|before|from now)'), (m) => {
-			const n = sdNum(m[1].toLowerCase());
+		// bir buçuk saat sonra/önce, iki buçuk saat sonra
+		[sdRe('(\\d{1,2}|bir|iki|üç|dört|beş)\\s+buçuk\\s+(saat|sa)\\s+(önce|sonra|evvel)'), (m) => {
+			const n = sdNum(m[1]);
 			if (!n) return null;
-			const unit = m[2].toLowerCase();
-			if (/^(ay|saat)$/.test(unit) && /^(an?)$/i.test(m[1])) return null;
-			return unitAgo(n, unit, /^(önce|evvel|ago|before)$/i.test(m[3]));
+			const past = /^(once|evvel)$/.test(sdFold(m[3]));
+			return { abs: new Date(now.getTime() + (past ? -1 : 1) * Math.round((n + 0.5) * 60) * 60e3) };
 		}],
-		// in 3 days, in two weeks
-		[sdRe('in\\s+' + SD_NUM + '\\s+(days?|weeks?|months?|years?|hours?|minutes?)'), (m) => {
-			const n = sdNum(m[1].toLowerCase());
-			return n ? unitAgo(n, m[2].toLowerCase(), false) : null;
+		// yarım saat sonra/önce, half an hour later/ago, in half an hour
+		[sdRe('(yarım\\s+saat\\s+(önce|sonra|evvel)|half\\s+an\\s+hour\\s+(later|ago|from\\s+now)|in\\s+half\\s+an\\s+hour)'), (m) => {
+			const past = /(once|evvel|ago)/.test(sdFold(m[0]));
+			return { abs: new Date(now.getTime() + (past ? -1 : 1) * 30 * 60e3) };
 		}],
-		// yarım saat sonra, half an hour later
-		[sdRe('(yarım saat sonra|half an hour later|in half an hour)'), () => ({ abs: new Date(now.getTime() + 30 * 60e3) })],
+		// 2 gün önce, üç gün sonra, 15 dk sonra, 1.5 saat sonra, 2 sa önce, 3 days ago, three days after
+		[sdRe(SD_NUM + '\\s+(gün|hafta|ay|yıl|sene|saat|sa|dakika|dk|days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?)\\s+(önce|sonra|evvel|ago|later|after|before|from\\s+now)'), (m) => {
+			const n = sdNum(m[1]);
+			if (!n) return null;
+			const unit = sdFold(m[2]);
+			if (/^(ay|saat|sa|dk)$/.test(unit) && /^(an?)$/i.test(m[1])) return null;
+			if (unit === 'sa' && !/^\d/.test(m[1])) return null;
+			return unitAgo(n, unit, /^(once|evvel|ago|before)$/.test(sdFold(m[3])));
+		}],
+		// in 3 days, in two weeks, in 15 mins, in 1.5 hours, in a fortnight
+		[sdRe('in\\s+' + SD_NUM + '\\s+(days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?)'), (m) => {
+			const n = sdNum(m[1]);
+			return n ? unitAgo(n, m[2], false) : null;
+		}],
+		[sdRe('(?:in\\s+)?(?:a\\s+)?fortnight'), () => ({ day: '14 days from now', ymd: sdAddDaysYmd(todayYmd, 14), precise: true })],
 		// geçen hafta, gelecek ay, bu yıl, next week, last month
 		[sdRe('(geçen|gelecek|önümüzdeki|bu|bir sonraki|last|next|this)\\s+(hafta|ay|yıl|sene|week|month|year)' + SD_TR_SUF), (m) => {
-			const q = qual(m[1].toLowerCase());
-			const unit = m[2].toLowerCase();
-			if (/^(yıl|sene|year)$/.test(unit)) return { day: String(q === 'last' ? y - 1 : q === 'next' ? y + 1 : y) };
+			const q = qual(m[1]);
+			const unit = sdFold(m[2]);
+			if (/^(yil|sene|year)$/.test(unit)) return { day: String(q === 'last' ? y - 1 : q === 'next' ? y + 1 : y) };
 			if (/^(ay|month)$/.test(unit)) {
 				const d = new Date(y, mo + (q === 'last' ? -1 : q === 'next' ? 1 : 0), 1);
 				return { day: monStr(d.getMonth(), d.getFullYear()) };
 			}
 			return { day: `${q || 'this'} week` };
 		}],
-		// haftaya salı, gelecek cuma, geçen pazartesi, bu perşembe, next friday, monday
-		[sdRe('(?:(geçen|gelecek|önümüzdeki|haftaya|bu|bir sonraki|last|next|this|coming)\\s+)?(pazartesi|salı|çarşamba|perşembe|cumartesi|cuma|pazar|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(\\s+günü)?' + daySuffix), (m) => {
+		// haftaya salı, geçen hafta çarşamba, gelecek cuma, geçen pazartesi, bu perşembe, next friday, monday
+		[sdRe('(?:(geçen|gelecek|önümüzdeki|haftaya|bu|bir sonraki|last|next|this|coming)(?:\\s+(?:hafta|week))?\\s+)?(pazartesi|salı|çarşamba|perşembe|cumartesi|cuma|pazar|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(\\s+günü)?' + daySuffix), (m) => {
 			const wd = SD_WEEKDAYS[sdKey(m[2])];
 			if (!wd) return null;
-			// "pazar" is also a market, "cuma" a prayer: alone they need a qualifier or "günü".
-			if (/^(pazar|cuma)$/i.test(m[2]) && !m[1] && !m[3]) return null;
-			const q = m[1] ? qual(m[1].toLowerCase()) : '';
-			return { day: (q ? q + ' ' : '') + wd, precise: true };
+			// "pazar" is also a market, "cuma" a prayer: alone they need a qualifier or "günü" (or partner in range/time).
+			const bareAmbig = /^(pazar|cuma)$/.test(sdFold(m[2])) && !m[1] && !m[3];
+			const q = m[1] ? qual(m[1]) : '';
+			return { day: (q ? q + ' ' : '') + wd, ymd: sdWeekdayYmd(now, wd, q), wd, precise: true, needsPartner: bareAmbig };
+		}],
+		// short weekdays: pzt, cmt (safe bare), or sal/çar/per/cum/paz/mon/tue/wed/thu/fri/sat/sun (with qualifier, time, or range)
+		[sdRe('(?:(geçen|gelecek|önümüzdeki|haftaya|bu|bir sonraki|last|next|this|coming)(?:\\s+(?:hafta|week))?\\s+)?(pzt|sal|çar|per|cum|cmt|paz|mon|tues?|wed|thurs?|thu|fri|sat|sun)\\.?' + SD_APOS_SUF), (m) => {
+			const fk = sdKey(m[2]);
+			const wd = SD_WEEKDAYS[fk];
+			if (!wd) return null;
+			const q = m[1] ? qual(m[1]) : '';
+			const safeBare = fk === 'pzt' || fk === 'cmt';
+			return { day: (q ? q + ' ' : '') + wd, ymd: sdWeekdayYmd(now, wd, q), wd, precise: true, needsPartner: !q && !safeBare };
 		}],
 		// haftaya, seneye
-		[sdRe('(haftaya|seneye|gelecek seneye)'), (m) => (/hafta/.test(m[1]) ? { day: 'next week' } : { day: String(y + 1) })],
+		[sdRe('(haftaya|seneye|gelecek seneye)'), (m) => (/hafta/.test(sdFold(m[1])) ? { day: 'next week' } : { day: String(y + 1) })],
 		// öbür gün, yarından sonra, day after tomorrow; evvelsi gün, önceki gün, day before yesterday
-		[sdRe('(öbür ?gün|yarından sonra|(?:the\\s+)?day after tomorrow)' + daySuffix), () => ({ day: '2 days from now', precise: true })],
-		[sdRe('(evvelsi gün|evvelki gün|dünden önceki gün|(?:the\\s+)?day before yesterday)' + daySuffix), () => ({ day: '2 days ago', precise: true })],
-		[sdRe('(ertesi gün|(?:the\\s+)?next day)'), () => ({ day: 'tomorrow', precise: true })],
-		// bugün, yarın, dün (with their endings only, so "dünya" is not "dün"), today, tomorrow, yesterday, tonight
+		[sdRe('(öbür ?gün|yarından sonra|(?:the\\s+)?day after tomorrow)' + daySuffix), () => ({ day: '2 days from now', ymd: sdAddDaysYmd(todayYmd, 2), precise: true })],
+		[sdRe('(evvelsi gün|evvelki gün|dünden önceki gün|(?:the\\s+)?day before yesterday)' + daySuffix), () => ({ day: '2 days ago', ymd: sdAddDaysYmd(todayYmd, -2), precise: true })],
+		[sdRe('(ertesi gün|(?:the\\s+)?next day)'), () => ({ day: 'tomorrow', ymd: sdAddDaysYmd(todayYmd, 1), precise: true })],
+		// bugün, yarın, dün (with their endings only, so "dünya" is not "dün"), today, tomorrow, yesterday
 		[sdRe('(bugün(?:kü|ü|e|den|ün)?|yarın(?:ki|a|dan|ı)?|dün(?:kü|den|e)?|today|tomorrow|yesterday)'), (m) => {
-			const w = m[1].toLowerCase();
-			if (/^(bugün|today)/.test(w)) return { day: 'today', precise: true };
-			if (/^(yar|tomorrow)/.test(w)) return { day: 'tomorrow', precise: true };
-			return { day: 'yesterday', precise: true };
+			const w = sdFold(m[1]);
+			if (/^(bugun|today)/.test(w)) return { day: 'today', ymd: todayYmd, precise: true };
+			if (/^(yar|tomorrow)/.test(w)) return { day: 'tomorrow', ymd: sdAddDaysYmd(todayYmd, 1), precise: true };
+			return { day: 'yesterday', ymd: sdAddDaysYmd(todayYmd, -1), precise: true };
 		}],
-		[sdRe('(tonight|bu gece)'), () => ({ day: 'today', precise: true, time: { h: 22, m: 0 } })],
-		[sdRe('(bu sabah|this morning)'), () => ({ day: 'today', precise: true, time: { h: 9, m: 0 } })],
-		[sdRe('(bu akşam|this evening)'), () => ({ day: 'today', precise: true, time: { h: 19, m: 0 } })],
-		[sdRe('(bu öğleden sonra|this afternoon)'), () => ({ day: 'today', precise: true, time: { h: 15, m: 0 } })],
+		[sdRe('(tonight|bu gece)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 22, m: 0 } })],
+		[sdRe('(bu sabah|this morning)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 9, m: 0 } })],
+		[sdRe('(bu akşam|this evening)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 19, m: 0 } })],
+		[sdRe('(bu öğleden sonra|this afternoon)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 15, m: 0 } })],
 	];
 }
 
-/** Time rules: each match gives { time: { h, m } } or { tod } (a part of day, a time only next to a day). */
+/** Time rules: each match gives { time: { h, m }, endTime? } or { tod } (a part of day, a time only next to a day). */
 function sdTimeRules() {
-	const t = (h, m) => (h === null || m > 59 ? null : { time: { h, m } });
+	const t = (h, m) => (h === null || m > 59 || m < 0 ? null : { time: { h, m } });
+	const shift = (baseH, deltaMin) => {
+		if (baseH === null) return null;
+		const tot = ((baseH * 60 + deltaMin) % 1440 + 1440) % 1440;
+		return { time: { h: Math.floor(tot / 60), m: tot % 60 } };
+	};
 	return [
+		// Time ranges with colons: "14:00-16:00", "14:00 - 15:30", "10:00'dan 12:30'a", "14:00 ile 16:00 arası"
+		[sdRe('(?:saat\\s+)?(\\d{1,2}):(\\d{2})(?:\\s?(am|pm|a\\.m\\.|p\\.m\\.))?' + SD_TIME_SUF + '\\s*(?:-|–|—|to|ile)\\s*(?:saat\\s+)?(\\d{1,2}):(\\d{2})(?:\\s?(am|pm|a\\.m\\.|p\\.m\\.))?(?:\\s+arası(?:nda)?)?' + SD_TIME_SUF), (m) => {
+			return sdTimeRangePair(+m[1], +m[2], sdMer(m[3]), +m[4], +m[5], sdMer(m[6]), null);
+		}],
+		// Time ranges with am/pm: "2-4pm", "2:30 - 4pm", "9am - 11:30am", "3pm to 5pm"
+		[sdRe('(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?(?:\\s?(am|pm|a\\.m\\.|p\\.m\\.))?\\s*(?:-|–|—|to)\\s*(\\d{1,2})(?::(\\d{2}))?\\s?(am|pm|a\\.m\\.|p\\.m\\.)'), (m) => {
+			return sdTimeRangePair(+m[1], +(m[2] || 0), sdMer(m[3]), +m[4], +(m[5] || 0), sdMer(m[6]), null);
+		}],
+		// Turkish hour ranges: "saat 2-4", "saat 14'ten 16'ya", "sabah 9-11", "saat 10 ile 12 arası", "10'dan 12'ye"
+		[sdRe('(?:' + SD_TOD_RE + '\\s+)?saat\\s+(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF + '\\s*(?:-|–|—|ile|to)\\s*(?:saat\\s+)?(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+arası(?:nda)?)?' + SD_TIME_SUF), (m) => {
+			return sdTimeRangePair(+m[2], +(m[3] || 0), null, +m[4], +(m[5] || 0), null, m[1] || null);
+		}],
+		[sdRe('(?:' + SD_TOD_RE + '\\s+)(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF + '\\s*(?:-|–|—|ile)\\s*(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+arası(?:nda)?)?' + SD_TIME_SUF), (m) => {
+			return sdTimeRangePair(+m[2], +(m[3] || 0), null, +m[4], +(m[5] || 0), null, m[1] || null);
+		}],
+		[sdRe("(\\d{1,2})(?:[:.](\\d{2}))?['’]?(?:dan|den|tan|ten)\\s+(\\d{1,2})(?:[:.](\\d{2}))?['’]?(?:ya|ye|a|e)"), (m) => {
+			if (+m[1] > 23 || +m[3] > 23) return null;
+			return sdTimeRangePair(+m[1], +(m[2] || 0), null, +m[3], +(m[4] || 0), null, null);
+		}],
+		// Turkish "çeyrek geçe" / "N geçe": "saat 5'i çeyrek geçe", "sabah 9'u 10 geçe", "5i ceyrek gece"
+		[sdRe('(?:' + SD_TOD_RE + '\\s+)?(?:saat\\s+)?(\\d{1,2})[\'’]?(?:yi|yı|yu|yü|i|ı|u|ü)\\s+(çeyrek|\\d{1,2})\\s+geçe(?:ye)?'), (m) => {
+			const mins = sdFold(m[3]) === 'ceyrek' ? 15 : +m[3];
+			if (mins < 1 || mins > 59) return null;
+			return shift(sdHour(+m[2], null, m[1] || null), mins);
+		}],
+		// Turkish "çeyrek kala" / "N kala": "saat 5'e çeyrek kala", "sabah 9'a 10 kala", "5e ceyrek kala"
+		[sdRe('(?:' + SD_TOD_RE + '\\s+)?(?:saat\\s+)?(\\d{1,2})[\'’]?(?:ye|ya|e|a)\\s+(çeyrek|\\d{1,2})\\s+kala'), (m) => {
+			const mins = sdFold(m[3]) === 'ceyrek' ? 15 : +m[3];
+			if (mins < 1 || mins > 59) return null;
+			return shift(sdHour(+m[2], null, m[1] || null), -mins);
+		}],
+		// Turkish "buçuk": "5 buçuk", "5 buçukta", "sabah 8 buçukta", "saat 5 bucuk"
+		[sdRe('(?:' + SD_TOD_RE + '\\s+)?(?:saat\\s+)?(\\d{1,2})\\s+buçuk' + SD_TIME_SUF), (m) => t(sdHour(+m[2], null, m[1] || null), 30)],
+		// English "quarter past 5", "quarter to 5", "half past 8am"
+		[sdRe('(?:at\\s+)?(quarter|half)\\s+(past|to)\\s+(\\d{1,2})(?:\\s?(am|pm|a\\.m\\.|p\\.m\\.))?'), (m) => {
+			const mins = sdFold(m[1]) === 'half' ? 30 : 15;
+			const dir = sdFold(m[2]) === 'to' ? -1 : 1;
+			return shift(sdHour(+m[3], sdMer(m[4]), null), dir * mins);
+		}],
 		// akşam saat 7, sabah 9'da, gece 11:30
-		[sdRe(SD_TOD_RE + '\\s+(?:saat\\s+)?(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF), (m) => t(sdHour(+m[2], null, m[1].toLowerCase()), +(m[3] || 0))],
-		// saat 5, saat 17:30'da, saat 5 buçukta
-		[sdRe('saat\\s+(\\d{1,2})(?:[:.](\\d{2}))?(\\s+buçuk)?' + SD_TIME_SUF), (m) => t(sdHour(+m[1], null, null), m[3] ? 30 : +(m[2] || 0))],
+		[sdRe(SD_TOD_RE + '\\s+(?:saat\\s+)?(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF), (m) => t(sdHour(+m[2], null, m[1]), +(m[3] || 0))],
+		// saat 5, saat 17:30'da
+		[sdRe('saat\\s+(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF), (m) => t(sdHour(+m[1], null, null), +(m[2] || 0))],
 		// 3pm, 3:30 pm, at 5, at 17:30
 		[sdRe('(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s?(am|pm|a\\.m\\.|p\\.m\\.)'), (m) => t(sdHour(+m[1], sdMer(m[3]), null), +(m[2] || 0))],
 		[sdRe('at\\s+(\\d{1,2})(?::(\\d{2}))?(?!\\s?(?:am|pm|%|\\.\\d))'), (m) => t(sdHour(+m[1], null, null), +(m[2] || 0))],
 		// 17:30 (a colon is needed: "17.30" could be a number)
 		[sdRe('(\\d{1,2}):(\\d{2})' + SD_TIME_SUF), (m) => t(+m[1] < 24 ? +m[1] : null, +m[2])],
-		[sdRe('(noon|midnight|öğlen|öğleyin)'), (m) => t(SD_TOD[m[1].toLowerCase()], 0)],
+		[sdRe('(noon|midnight|öğlen|öğleyin)'), (m) => t(SD_TOD[sdFold(m[1])], 0)],
 		// a part of day: a time only right after a day ("yarın sabah", "monday evening")
-		[sdRe(SD_TOD_RE), (m) => ({ tod: m[1].toLowerCase() })],
+		[sdRe(SD_TOD_RE), (m) => ({ tod: sdFold(m[1]).replace(/\s+/g, ' ') })],
 	];
 }
 
@@ -236,33 +449,82 @@ function sdPick(cands) {
 	return taken.sort((a, b) => a.s - b.s);
 }
 
+/** True when a matched Turkish phrase ends with an ablative (-dan/-den/-tan/-ten) or dative (-a/-e/-ya/-ye) case ending. */
+function sdEndsAblative(text) { return /['’]?(?:ndan|nden|dan|den|tan|ten)$/i.test(sdFold(text)); }
+function sdEndsDative(text) { return /['’]?(?:ya|ye|na|ne|a|e)$/i.test(sdFold(text)); }
+
 /**
- * The date phrases in `text`: [{ s, e, day?, time?, abs? }] in order, a day and a time next to each other joined
- * ("yarın saat 5", "tomorrow at 3pm", "monday evening"). A part of day alone ("akşam") is not a date.
+ * The date phrases in `text`: [{ s, e, day?, ymd?, time?, endTime?, abs?, rangeEnd?, text }] in order.
+ * Joins a day with an adjacent time or time range ("yarın 14:00-16:00", "tomorrow at 3pm") and joins
+ * two days or two times across range connectors ("pazartesiden cumaya", "mon-fri", "15 aralık - 20 aralık").
  */
 function sdFind(text, now = new Date()) {
 	const src = String(text || '').replace(/İ/g, 'i'); // same length; İ.toLowerCase() would add a character
 	const days = sdPick(sdCollect(src, sdDayRules(now), 'day'));
 	const times = sdPick(sdCollect(src, sdTimeRules(), 'time')).filter((t) => !days.some((d) => t.s < d.e && d.s < t.e));
 	const all = [...days, ...times].sort((a, b) => a.s - b.s);
-	const out = [];
+
+	// Pass 1: join day + time/timeRange ("yarın saat 5", "yarın 14:00-16:00", "5pm tomorrow", "mon 3pm")
+	const joined = [];
 	for (let i = 0; i < all.length; i++) {
 		const a = all[i], b = all[i + 1];
 		const gap = b ? src.slice(a.e, b.s) : '';
-		const joinable = b && /^\s*(?:,\s*|at\s+|@\s*|saat\s+)?$/i.test(gap) && /^[\s,]*(?:at|@|saat)?\s*$/i.test(gap);
-		if (a.kind === 'day' && b?.kind === 'time' && a.precise && !a.time && joinable) {
+		const joinable = b && /^[\s,]*(?:at|@|saat)?\s*$/i.test(gap);
+		if (a.kind === 'day' && b?.kind === 'time' && a.precise && !a.time && !a.rangeEnd && joinable) {
 			const time = b.time || { h: SD_TOD[b.tod], m: 0 };
-			out.push({ s: a.s, e: b.e, day: a.day, time, text: src.slice(a.s, b.e) });
+			joined.push({ ...a, s: a.s, e: b.e, time, endTime: b.endTime || null, needsPartner: false });
 			i++;
 			continue;
 		}
-		if (a.kind === 'time' && b?.kind === 'day' && b.precise && !b.time && a.time && /^\s+$/.test(gap)) {
-			out.push({ s: a.s, e: b.e, day: b.day, time: a.time, text: src.slice(a.s, b.e) });
+		if (a.kind === 'time' && b?.kind === 'day' && b.precise && !b.time && !b.rangeEnd && a.time && /^\s+$/.test(gap)) {
+			joined.push({ ...b, s: a.s, e: b.e, time: a.time, endTime: a.endTime || null, needsPartner: false });
 			i++;
 			continue;
 		}
+		joined.push(a);
+	}
+
+	// Pass 2: join ranges ("pazartesiden cumaya", "monday to friday", "pzt - cum", "15 aralık ile 20 aralık arası")
+	const out = [];
+	for (let i = 0; i < joined.length; i++) {
+		const a = joined[i], b = joined[i + 1];
+		if (b) {
+			const gap = src.slice(a.e, b.s);
+			const isDashOrWord = /^\s*(?:-|–|—|to|through|thru|until|till|ile)\s*$/i.test(gap);
+			const isTrCasePair = /^\s+$/.test(gap) && sdEndsAblative(src.slice(a.s, a.e)) && sdEndsDative(src.slice(b.s, b.e));
+			const isIle = /^\s*ile\s*$/i.test(gap);
+			if (a.kind === 'day' && b.kind === 'day' && a.precise && b.precise && !a.rangeEnd && !b.rangeEnd && !a.endTime && !b.endTime && (isDashOrWord || isTrCasePair)) {
+				let endIdx = b.e;
+				if (isIle) {
+					const tail = src.slice(b.e).match(/^\s+aras[ıi](?:nda)?(?![\p{L}\p{N}])/iu);
+					if (tail) endIdx += tail[0].length;
+				}
+				out.push({
+					s: a.s, e: endIdx, day: a.day || null, ymd: a.ymd || null, time: a.time || null, abs: a.abs || null,
+					rangeEnd: { day: b.day || null, ymd: b.ymd || null, time: b.time || null, wd: b.wd || null, noYear: !!b.noYear },
+					text: src.slice(a.s, endIdx),
+				});
+				i++;
+				continue;
+			}
+			if (a.kind === 'time' && b.kind === 'time' && a.time && b.time && !a.endTime && !b.endTime && (isDashOrWord || isTrCasePair)) {
+				let endIdx = b.e;
+				if (isIle) {
+					const tail = src.slice(b.e).match(/^\s+aras[ıi](?:nda)?(?![\p{L}\p{N}])/iu);
+					if (tail) endIdx += tail[0].length;
+				}
+				out.push({ s: a.s, e: endIdx, day: null, time: a.time, endTime: b.time, abs: null, text: src.slice(a.s, endIdx) });
+				i++;
+				continue;
+			}
+		}
+		if (a.needsPartner) continue;             // bare short weekday ("car", "sat", "per", "cuma", "pazar")
 		if (a.kind === 'time' && !a.time) continue; // "akşam" alone
-		out.push({ s: a.s, e: a.e, day: a.day || null, time: a.time || null, abs: a.abs || null, text: src.slice(a.s, a.e) });
+		out.push({
+			s: a.s, e: a.e, day: a.day || null, ymd: a.ymd || null, time: a.time || null,
+			endTime: a.endTime || null, abs: a.abs || null, rangeEnd: a.rangeEnd || null,
+			text: src.slice(a.s, a.e),
+		});
 	}
 	return out;
 }
@@ -270,20 +532,72 @@ function sdFind(text, now = new Date()) {
 
 // ---- Thymer side ------------------------------------------------------------------------------------------------------
 
-/** The DateTimeValue for a found phrase, through Thymer's own parser; null when it cannot read it. */
+function sdPartToDateTime(p) {
+	if (p.abs) {
+		const d = p.abs;
+		return DateTime.dateAndTime(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), 0);
+	}
+	if (p.ymd && (p.rangeEnd || !p.day)) {
+		return p.time
+			? DateTime.dateAndTime(p.ymd.y, p.ymd.m, p.ymd.d, p.time.h, p.time.m, 0)
+			: DateTime.dateOnly(p.ymd.y, p.ymd.m, p.ymd.d);
+	}
+	if (p.day) {
+		const dt = DateTime.parseDateTimeString(p.day);
+		if (dt && p.time) dt.setTime(p.time.h, p.time.m);
+		return dt;
+	}
+	if (p.ymd) {
+		return p.time
+			? DateTime.dateAndTime(p.ymd.y, p.ymd.m, p.ymd.d, p.time.h, p.time.m, 0)
+			: DateTime.dateOnly(p.ymd.y, p.ymd.m, p.ymd.d);
+	}
+	if (p.time) return DateTime.timeOnly(p.time.h, p.time.m);
+	return null;
+}
+
+/** The DateTimeValue for a found phrase (single date, time, or native range); null when it cannot read it. */
 function sdValue(m) {
 	try {
-		let dt = null;
-		if (m.abs) {
-			const d = m.abs;
-			dt = DateTime.dateAndTime(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), 0);
-		} else if (m.day) {
-			dt = DateTime.parseDateTimeString(m.day);
-			if (dt && m.time) dt.setTime(m.time.h, m.time.m);
-		} else if (m.time) {
-			dt = DateTime.timeOnly(m.time.h, m.time.m);
+		if (m.rangeEnd) {
+			// Prefer exact YMD on multi-day ranges so start <= end is guaranteed (e.g. "cumadan pazartesiye", "28 ara - 5 oca")
+			let startYmd = m.ymd, endYmd = m.rangeEnd.ymd;
+			let startDt = startYmd
+				? (m.time ? DateTime.dateAndTime(startYmd.y, startYmd.m, startYmd.d, m.time.h, m.time.m, 0) : DateTime.dateOnly(startYmd.y, startYmd.m, startYmd.d))
+				: sdPartToDateTime(m);
+			if (!startDt) return null;
+			if (startYmd && endYmd && sdCmpYmd(endYmd, startYmd) < 0) {
+				if (m.rangeEnd.wd) {
+					while (sdCmpYmd(endYmd, startYmd) < 0) endYmd = sdAddDaysYmd(endYmd, 7);
+				} else if (m.rangeEnd.noYear) {
+					endYmd = { y: endYmd.y + 1, m: endYmd.m, d: endYmd.d };
+				}
+			}
+			const endDt = endYmd
+				? (m.rangeEnd.time ? DateTime.dateAndTime(endYmd.y, endYmd.m, endYmd.d, m.rangeEnd.time.h, m.rangeEnd.time.m, 0) : DateTime.dateOnly(endYmd.y, endYmd.m, endYmd.d))
+				: sdPartToDateTime(m.rangeEnd);
+			if (!endDt) return null;
+			startDt.setRangeEnd(endDt);
+			return startDt.value();
 		}
-		return dt ? dt.value() : null;
+		const dt = sdPartToDateTime(m);
+		if (!dt) return null;
+		if (m.endTime) {
+			if (m.day || m.ymd) {
+				const parts = dt.getParts ? dt.getParts() : null;
+				let ey = parts?.year ?? m.ymd?.y, em = parts?.month ?? m.ymd?.m, ed = parts?.day ?? m.ymd?.d;
+				if (ey != null && em != null && ed != null) {
+					if (m.time && (m.endTime.h < m.time.h || (m.endTime.h === m.time.h && m.endTime.m < m.time.m))) {
+						const next = sdAddDaysYmd({ y: ey, m: em, d: ed }, 1);
+						ey = next.y; em = next.m; ed = next.d;
+					}
+					dt.setRangeEnd(DateTime.dateAndTime(ey, em, ed, m.endTime.h, m.endTime.m, 0));
+				}
+			} else {
+				dt.setRangeEnd(DateTime.timeOnly(m.endTime.h, m.endTime.m));
+			}
+		}
+		return dt.value();
 	} catch (e) {
 		return null;
 	}
@@ -385,19 +699,22 @@ class Plugin extends AppPlugin {
 			this.events.on('lineitem.created', onLine, { collection: '*' }),
 		];
 
-		this.ui.addCommandPaletteCommand({
-			label: 'Smart Dates: turn on/off', icon: 'ti-calendar-bolt',
-			onSelected: () => this.setEnabled(!this.enabled),
-		});
-		this.ui.addCommandPaletteCommand({
-			label: 'Smart Dates: turn dates in the current line into tags now', icon: 'ti-calendar-event',
-			onSelected: () => this.convertCaretLine(),
-		});
+		this.commands = [
+			this.ui.addCommandPaletteCommand({
+				label: 'Smart Dates: turn on/off', icon: 'ti-calendar-bolt',
+				onSelected: () => this.setEnabled(!this.enabled),
+			}),
+			this.ui.addCommandPaletteCommand({
+				label: 'Smart Dates: turn dates in the current line into tags now', icon: 'ti-calendar-event',
+				onSelected: () => this.convertCaretLine(),
+			}),
+		];
 	}
 
 	onUnload() {
 		clearInterval(this.pollTimer);
 		for (const id of this.eventIds || []) this.events.off(id);
+		for (const cmd of this.commands || []) cmd?.remove?.();
 		document.removeEventListener('input', this.onInput, true);
 		document.removeEventListener('paste', this.onPaste, true);
 		this.themeMo?.disconnect();

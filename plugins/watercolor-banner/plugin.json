@@ -4,7 +4,7 @@
   "icon": "ti-photo",
   "off": false,
   "item_name": "Note",
-  "description": "Every page gets a pencil and watercolour landscape at the top (one of seven scenes) and a notebook page of doodles at the bottom, drawn from its title, tags and content",
+  "description": "Every page gets a pencil and watercolour landscape at the top (ten scenes, time-of-day light, live weather, custom palettes & paper textures) and a notebook page of doodles at the bottom, drawn from its title, tags and content",
   "show_sidebar_items": false,
   "show_cmdpal_items": true,
   "views": [],
@@ -18,7 +18,14 @@
     "sidebar": false
   },
   "custom": {
-    "exclude": []
+    "exclude": [],
+    "palette": "classic",
+    "paper": "cold-press",
+    "timeOfDay": "auto",
+    "weather": "auto",
+    "bleed": 1.0,
+    "intensity": 1.0,
+    "bannerHeight": 210
   },
   "home": false
 }

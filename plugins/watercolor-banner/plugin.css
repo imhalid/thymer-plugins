@@ -1,8 +1,8 @@
 /* Watercolor Banner: the landscape drawn in a page's banner strip when it has no banner */
 
-/* the strip takes a banner's height while it shows a picture */
-html:not([data-mobile-type="phone"]) .panel-heading.banner-is-empty.wcb-on { --panel-banner-height: 210px; }
-html:not([data-mobile-type="phone"]) .panel-heading.banner-is-empty.has-crumb-path.wcb-on { --panel-banner-height: 235px; }
+/* the strip takes a banner's height while it shows a picture (configurable via custom.bannerHeight) */
+html:not([data-mobile-type="phone"]) .panel-heading.banner-is-empty.wcb-on { --panel-banner-height: var(--wcb-banner-height, 210px); }
+html:not([data-mobile-type="phone"]) .panel-heading.banner-is-empty.has-crumb-path.wcb-on { --panel-banner-height: calc(var(--wcb-banner-height, 210px) + 25px); }
 
 .wcb-wrap {
 	position: absolute;

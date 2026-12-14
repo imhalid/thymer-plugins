@@ -16,6 +16,46 @@ const MERMAID_START = /^\s*(flowchart|graph|sequenceDiagram|classDiagram|stateDi
 
 const ROW = /^\s*\|.*\|\s*$/;
 const SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const CALLOUT_HEAD = /^\s*(?:>\s*)?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i;
+const CALLOUT_META = {
+	note: { label: 'Note', icon: 'ti-info-circle', cls: 'mf-c-note' },
+	tip: { label: 'Tip', icon: 'ti-bulb', cls: 'mf-c-tip' },
+	important: { label: 'Important', icon: 'ti-alert-circle', cls: 'mf-c-important' },
+	warning: { label: 'Warning', icon: 'ti-alert-triangle', cls: 'mf-c-warning' },
+	caution: { label: 'Caution', icon: 'ti-flame', cls: 'mf-c-caution' },
+};
+
+let mfColorProbe = null;
+function mfIsDark() {
+	const root = document.documentElement;
+	if (root.classList.contains('basic-dark') || root.classList.contains('is-dark')) return true;
+	if (root.classList.contains('basic-light') || root.classList.contains('is-light')) return false;
+	const dt = (root.getAttribute('data-theme') || '').toLowerCase();
+	if (dt.includes('light')) return false;
+	if (dt.includes('dark')) return true;
+	try {
+		const bg = getComputedStyle(document.body).backgroundColor;
+		if (!mfColorProbe) { mfColorProbe = document.createElement('canvas'); mfColorProbe.width = mfColorProbe.height = 1; }
+		const g = mfColorProbe.getContext('2d', { willReadFrequently: true });
+		g.fillStyle = '#010203';
+		g.fillStyle = bg;
+		if (g.fillStyle !== '#010203') {
+			g.clearRect(0, 0, 1, 1);
+			g.fillRect(0, 0, 1, 1);
+			const [r, gr, b, a] = g.getImageData(0, 0, 1, 1).data;
+			if (a > 12) return (0.2126 * r + 0.7152 * gr + 0.0722 * b) < 128;
+		}
+	} catch { /* fallback */ }
+	return !matchMedia?.('(prefers-color-scheme: light)')?.matches;
+}
+
+const csvCell = (s) => {
+	const t = String(s || '').replace(/\r?\n/g, ' ').trim();
+	return /[",]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+};
+function tableToCsv(table) {
+	return [...table.querySelectorAll('tr')].map((tr) => [...tr.children].map((c) => csvCell(c.textContent)).join(',')).join('\n');
+}
 
 const lineText = (li) => (li.querySelector(':scope > .line-div') || li).textContent;
 
@@ -67,30 +107,60 @@ function buildTable(rows) {
 	const thead = table.createTHead(), tbody = table.createTBody();
 	add(thead, 'th', rows[0]);
 	rows.slice(2).forEach((li) => add(tbody, 'td', li));
+	const origRows = [...tbody.rows];
+	let sortCol = -1, sortDir = 0;
+	[...thead.rows[0].cells].forEach((th, idx) => {
+		th.classList.add('mf-sort');
+		th.title = 'Click to sort column';
+		th.addEventListener('mousedown', (e) => e.preventDefault());
+		th.addEventListener('click', (e) => {
+			e.preventDefault(); e.stopPropagation();
+			if (sortCol === idx) sortDir = sortDir === 1 ? -1 : sortDir === -1 ? 0 : 1;
+			else { sortCol = idx; sortDir = 1; }
+			[...thead.rows[0].cells].forEach((h, i) => {
+				h.removeAttribute('data-sort');
+				if (i === sortCol && sortDir) h.setAttribute('data-sort', sortDir > 0 ? 'asc' : 'desc');
+			});
+			const list = sortDir === 0 ? origRows : [...origRows].sort((a, b) => {
+				const ta = (a.cells[idx]?.textContent || '').trim(), tb = (b.cells[idx]?.textContent || '').trim();
+				const na = Number(ta.replace(/,/g, '')), nb = Number(tb.replace(/,/g, ''));
+				if (ta && tb && !Number.isNaN(na) && !Number.isNaN(nb)) return (na - nb) * sortDir;
+				return ta.localeCompare(tb, undefined, { numeric: true, sensitivity: 'base' }) * sortDir;
+			});
+			tbody.replaceChildren(...list);
+		});
+	});
 	return table;
 }
 
 class Plugin extends AppPlugin {
 	mermaid = null;
 	mermaidLoading = null;
-	shown = new Set();       // guids of a table's first line / a code block whose source the user chose to see
+	shown = new Set();       // guids of a table's first line / a code block / a callout whose source the user chose to see
 	seq = 0;
 	raf = 0;
 	observer = null;
+	themeMo = null;
+	lightbox = null;
 	queue = null;
 
 	onLoad() {
 		this.observer = new MutationObserver((muts) => {
-			if (muts.every((m) => m.target.closest && m.target.closest('.mf-widget'))) return;
+			if (muts.every((m) => m.target.closest && m.target.closest('.mf-widget, .mf-lightbox'))) return;
 			this.schedule();
 		});
 		this.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+		let themeTimer = 0;
+		this.themeMo = new MutationObserver(() => { clearTimeout(themeTimer); themeTimer = setTimeout(() => this.schedule(), 40); });
+		this.themeMo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 		this.schedule();
 	}
 
 	onUnload() {
 		cancelAnimationFrame(this.raf);
 		if (this.observer) this.observer.disconnect();
+		if (this.themeMo) this.themeMo.disconnect();
+		this.closeLightbox();
 		document.querySelectorAll('.mf-widget').forEach((w) => w.remove());
 		document.querySelectorAll('.mf-src').forEach((e) => e.classList.remove('mf-src'));
 		document.querySelectorAll('[data-mf]').forEach((e) => e.removeAttribute('data-mf'));
@@ -103,7 +173,123 @@ class Plugin extends AppPlugin {
 
 	pass() {
 		try { this.tables(); } catch (e) { console.warn('Markdown Fix: tables', e); }
+		try { this.callouts(); } catch (e) { console.warn('Markdown Fix: callouts', e); }
 		try { this.diagrams(); } catch (e) { console.warn('Markdown Fix: diagrams', e); }
+	}
+
+	actionBtn(label, title, onClick) {
+		const b = document.createElement('button');
+		b.className = 'mf-btn';
+		b.type = 'button';
+		b.title = title;
+		b.textContent = label;
+		b.addEventListener('mousedown', (e) => e.preventDefault());
+		b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(b); });
+		return b;
+	}
+
+	copyText(btn, text, okLabel = '✓') {
+		navigator.clipboard?.writeText(text).then(() => {
+			const prev = btn.textContent;
+			btn.textContent = okLabel;
+			setTimeout(() => { if (btn.isConnected) btn.textContent = prev; }, 1100);
+		}).catch(() => {});
+	}
+
+	openLightbox(svgHtml) {
+		this.closeLightbox();
+		const el = document.createElement('div');
+		el.className = 'mf-lightbox';
+		el.innerHTML = `<div class="mf-lb-inner"><button class="mf-lb-close" type="button" title="Close (Esc)">×</button><div class="mf-lb-svg"></div></div>`;
+		el.querySelector('.mf-lb-svg').innerHTML = svgHtml;
+		const svg = el.querySelector('svg');
+		if (svg) { svg.removeAttribute('width'); svg.removeAttribute('height'); svg.style.maxWidth = '90vw'; svg.style.maxHeight = '82vh'; svg.style.width = 'auto'; svg.style.height = 'auto'; }
+		const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.closeLightbox(); } };
+		el.addEventListener('mousedown', (e) => { if (e.target === el) this.closeLightbox(); });
+		el.querySelector('.mf-lb-close').addEventListener('click', () => this.closeLightbox());
+		document.addEventListener('keydown', onKey, true);
+		document.body.appendChild(el);
+		this.lightbox = { el, onKey };
+	}
+
+	closeLightbox() {
+		if (!this.lightbox) return;
+		document.removeEventListener('keydown', this.lightbox.onKey, true);
+		this.lightbox.el.remove();
+		this.lightbox = null;
+	}
+
+	// ---- callouts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) -------------------------------------------------
+
+	callouts() {
+		const lists = new Set();
+		document.querySelectorAll('.listview-items .listitem-quote, .listview-items .listitem-text').forEach((li) => {
+			if (!li.closest('.block-container-div')) lists.add(li.parentElement);
+		});
+		for (const parent of lists) {
+			const sibs = [...parent.children].filter((e) => e.classList.contains('listitem'));
+			for (let i = 0; i < sibs.length; i++) {
+				const li = sibs[i];
+				const isQ = li.classList.contains('listitem-quote');
+				const txt = lineText(li);
+				const m = txt.match(CALLOUT_HEAD);
+				if (!m) continue;
+				if (!isQ && !/^\s*>/.test(txt)) continue;   // plain text needs leading "> " to trigger callout
+				let j = i + 1;
+				while (j < sibs.length) {
+					const nxt = sibs[j], nt = lineText(nxt);
+					if (isQ && nxt.classList.contains('listitem-quote') && !CALLOUT_HEAD.test(nt)) j++;
+					else if (!isQ && nxt.classList.contains('listitem-text') && /^\s*>/.test(nt) && !CALLOUT_HEAD.test(nt)) j++;
+					else break;
+				}
+				this.callout(sibs.slice(i, j), m[1].toLowerCase(), m[2].trim(), isQ);
+				i = j - 1;
+			}
+		}
+		document.querySelectorAll('.mf-callout').forEach((w) => {
+			const first = w.parentElement;
+			if (!first || !first.classList.contains('listitem') || !CALLOUT_HEAD.test(lineText(first))) w.remove();
+		});
+	}
+
+	callout(rows, kind, customTitle, isQuote) {
+		const first = rows[0], key = rows.map(lineText).join('\n');
+		const guid = first.dataset.guid || key.slice(0, 32);
+		const show = this.shown.has(guid);
+		let w = first.querySelector(':scope > .mf-callout');
+		if (w && w.dataset.mf === key) {
+			rows.forEach((r) => r.classList.toggle('mf-src', !show));
+			w.classList.toggle('mf-off', show);
+			return;
+		}
+		if (w) w.remove();
+		const meta = CALLOUT_META[kind] || CALLOUT_META.note;
+		w = document.createElement('div');
+		w.className = `mf-widget mf-callout ${meta.cls}`;
+		w.dataset.mf = key;
+		w.contentEditable = 'false';
+		const head = document.createElement('div');
+		head.className = 'mf-c-head';
+		head.innerHTML = `<i class="ti ${meta.icon}"></i><span></span>`;
+		head.querySelector('span').textContent = customTitle || meta.label;
+		const body = document.createElement('div');
+		body.className = 'mf-c-body';
+		for (const r of rows.slice(1)) {
+			const p = document.createElement('div');
+			p.className = 'mf-c-line';
+			const raw = lineText(r);
+			p.textContent = isQuote ? raw : raw.replace(/^\s*>\s?/, '');
+			body.appendChild(p);
+		}
+		const bar = document.createElement('div');
+		bar.className = 'mf-bar';
+		bar.appendChild(this.toggle(guid));
+		w.append(head);
+		if (body.childNodes.length) w.append(body);
+		w.append(bar);
+		first.insertBefore(w, first.firstChild);
+		rows.forEach((r) => r.classList.add('mf-src'));
+		w.classList.toggle('mf-off', show);
 	}
 
 	// ---- tables -------------------------------------------------------------------------------------------------------------
@@ -146,27 +332,24 @@ class Plugin extends AppPlugin {
 		w.contentEditable = 'false';
 		const scroll = document.createElement('div');
 		scroll.className = 'mf-scroll';
-		scroll.appendChild(buildTable(rows));
+		const tbl = buildTable(rows);
+		scroll.appendChild(tbl);
 		w.appendChild(scroll);
-		w.appendChild(this.toggle(guid));
+		const bar = document.createElement('div');
+		bar.className = 'mf-bar';
+		bar.appendChild(this.actionBtn('CSV', 'Copy table as CSV', (b) => this.copyText(b, tableToCsv(tbl))));
+		bar.appendChild(this.toggle(guid));
+		w.appendChild(bar);
 		first.insertBefore(w, first.firstChild);
 		rows.forEach((r) => r.classList.add('mf-src'));
 		w.classList.toggle('mf-off', show);
 	}
 
 	toggle(guid) {
-		const b = document.createElement('button');
-		b.className = 'mf-toggle';
-		b.type = 'button';
-		b.title = 'Show or hide the source';
-		b.textContent = '</>';
-		b.addEventListener('mousedown', (e) => e.preventDefault());
-		b.addEventListener('click', (e) => {
-			e.preventDefault(); e.stopPropagation();
+		return this.actionBtn('</>', 'Show or hide the source', () => {
 			if (this.shown.has(guid)) this.shown.delete(guid); else this.shown.add(guid);
 			this.schedule();
 		});
-		return b;
 	}
 
 	// ---- diagrams -----------------------------------------------------------------------------------------------------------
@@ -183,10 +366,7 @@ class Plugin extends AppPlugin {
 		}));
 	}
 
-	isDark() {
-		const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
-		return !m || (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) < 140;
-	}
+	isDark() { return mfIsDark(); }
 
 	diagrams() {
 		document.querySelectorAll('.block-container-div').forEach((blk) => {
@@ -204,7 +384,18 @@ class Plugin extends AppPlugin {
 				w = document.createElement('div');
 				w.className = 'mf-widget mf-diagram';
 				w.contentEditable = 'false';
-				w.appendChild(this.toggle(guid));
+				const bar = document.createElement('div');
+				bar.className = 'mf-bar';
+				bar.appendChild(this.actionBtn('⤢', 'Expand diagram', () => {
+					const h = w.querySelector('.mf-svg');
+					if (h) this.openLightbox(h.innerHTML);
+				}));
+				bar.appendChild(this.actionBtn('SVG', 'Copy diagram SVG', (b) => {
+					const h = w.querySelector('.mf-svg');
+					if (h) this.copyText(b, h.innerHTML);
+				}));
+				bar.appendChild(this.toggle(guid));
+				w.appendChild(bar);
 				blk.appendChild(w);
 			}
 			w.dataset.mf = src + (this.isDark() ? 'd' : 'l');

@@ -29,7 +29,7 @@
 // What the popover and the commands choose is kept in this device's localStorage and laid over the configuration JSON, which
 // stays the place for defaults (saving the plugin's configuration reloads the plugin, so a click cannot do it).
 const CHOICES_KEY = 'dontspy.choices';
-const DEFAULTS = { style: 'bars', color: null, scope: 'word', typing: 'last', pause: 0, startLocked: false };
+const DEFAULTS = { style: 'bars', color: null, scope: 'word', typing: 'last', pause: 0, startLocked: false, lockOnBlur: false, altPeek: true };
 const COLORS = [['#22c05a', 'Green'], ['#22d3ee', 'Cyan'], ['#f5a524', 'Amber'], ['#ef4444', 'Red'], ['#ec4899', 'Pink'], ['#8b5cf6', 'Violet'], ['#f4f4f5', 'White']];
 function loadChoices() {
 	try { return JSON.parse(localStorage.getItem(CHOICES_KEY) || '{}') || {}; } catch (e) { return {}; }
@@ -383,6 +383,8 @@ class Plugin extends AppPlugin {
 	lastTick = 0;
 	pop = null;
 	popRaf = 0;
+	peeking = false;
+	hoverLine = null;
 	cleanup = [];
 	styleCache = new Map();     // element -> its font and colour, for one refresh
 	clipCache = new Map();      // element -> the part of the window it shows, for one refresh
@@ -404,7 +406,36 @@ class Plugin extends AppPlugin {
 		listen(document, 'selectionchange', () => this.schedule());
 		listen(document, 'scroll', () => this.schedule(), cap);
 		listen(window, 'resize', () => { this.sizeCanvas(); this.schedule(); });
-		listen(document, 'keydown', (e) => { if (e.key === 'Escape' && this.pop) this.closePop(); }, cap);
+		listen(document, 'keydown', (e) => {
+			if (e.key === 'Escape' && this.pop) this.closePop();
+			if (e.altKey && e.shiftKey && (e.code === 'KeyL' || e.key.toLowerCase() === 'l')) {
+				const anyUnlocked = [...document.querySelectorAll(BAR_ICONS_SEL)].some((bar) => {
+					const p = bar.closest(PANEL_SEL);
+					return p && bar.querySelector(SPLIT_SEL) && !this.locked.has(p);
+				});
+				this.setAll(anyUnlocked);
+				this.ui.addToaster?.({ title: 'DontSpy', message: anyUnlocked ? 'Locked all panels' : 'Unlocked all panels', dismissible: true, autoDestroyTime: 1400 });
+			}
+			if (e.key === 'Alt' && this.cfg.altPeek && this.locked.size && !this.peeking) {
+				this.peeking = true;
+				this.refresh();
+			}
+		}, cap);
+		listen(document, 'keyup', (e) => {
+			if (e.key === 'Alt' && this.peeking) { this.peeking = false; this.refresh(); }
+		}, cap);
+		listen(document, 'pointermove', (e) => {
+			if (!this.locked.size || !this.cfg.altPeek) return;
+			const ln = e.target?.closest?.(LINE_SEL) || null;
+			if (ln !== this.hoverLine) {
+				this.hoverLine = ln;
+				if (this.peeking) this.schedule();
+			}
+		}, cap);
+		listen(window, 'blur', () => {
+			if (this.peeking) { this.peeking = false; this.refresh(); }
+			if (this.cfg.lockOnBlur) this.setAll(true);
+		});
 
 		// Thymer rebuilds a panel's button row whenever it refreshes it, so the lock is put back each time; and a mutation inside a
 		// locked panel is handled here, in the microtask after it, before the browser paints (a typed letter must not show for a frame).
@@ -426,14 +457,16 @@ class Plugin extends AppPlugin {
 		this.cleanup.push(() => this.ro.disconnect());
 
 		this.ui.registerCustomPanelType(PAGE_TYPE, (panel) => this.renderPage(panel));
-		this.ui.addCommandPaletteCommand({ label: 'DontSpy: open settings', icon: 'ti-adjustments', onSelected: () => this.openPage() });
-		this.ui.addCommandPaletteCommand({ label: 'DontSpy: lock or unlock this panel', icon: 'ti-lock', onSelected: () => { const p = this.activePanelEl(); if (p) this.toggle(p); } });
-		this.ui.addCommandPaletteCommand({ label: 'DontSpy: lock all panels', icon: 'ti-lock', onSelected: () => this.setAll(true) });
-		this.ui.addCommandPaletteCommand({ label: 'DontSpy: unlock all panels', icon: 'ti-eye', onSelected: () => this.setAll(false) });
-		this.ui.addCommandPaletteCommand({ label: 'DontSpy: quick options', icon: 'ti-settings', onSelected: () => this.openPop(this.activeButton()) });
-		this.ui.addCommandPaletteCommand({ label: 'DontSpy: next style', icon: 'ti-palette', onSelected: () => { const ids = Object.keys(STYLES); this.update({ style: ids[(ids.indexOf(this.cfg.style) + 1) % ids.length] }); } });
+		const addCmd = (opts) => { const h = this.ui.addCommandPaletteCommand(opts); if (h) this.cleanup.push(() => h.remove?.()); };
+		addCmd({ label: 'DontSpy: open settings', icon: 'ti-adjustments', onSelected: () => this.openPage() });
+		addCmd({ label: 'DontSpy: lock or unlock this panel', icon: 'ti-lock', onSelected: () => { const p = this.activePanelEl(); if (p) this.toggle(p); } });
+		addCmd({ label: 'DontSpy: lock all panels', icon: 'ti-lock', onSelected: () => this.setAll(true) });
+		addCmd({ label: 'DontSpy: unlock all panels', icon: 'ti-eye', onSelected: () => this.setAll(false) });
+		addCmd({ label: 'DontSpy: quick options', icon: 'ti-settings', onSelected: () => this.openPop(this.activeButton()) });
+		addCmd({ label: 'DontSpy: next style', icon: 'ti-palette', onSelected: () => { const ids = Object.keys(STYLES); this.update({ style: ids[(ids.indexOf(this.cfg.style) + 1) % ids.length] }); } });
 
-		this.events.on('global-plugin.updated', () => this.readConfig());
+		const evId = this.events.on('global-plugin.updated', () => this.readConfig());
+		if (evId) this.cleanup.push(() => this.events.off(evId));
 		this.ensureButtons();
 	}
 
@@ -742,6 +775,7 @@ class Plugin extends AppPlugin {
 			const group = { clip: { x: cr.left, y: cr.top, w: cr.width, h: cr.height }, runs: [], sel: [] };
 			for (const line of lines) {
 				let hidden = null;   // null: the whole line
+				if (this.peeking && this.cfg.altPeek && (line === this.hoverLine || (st && line === st.line))) continue;
 				if (st && line === st.line) hidden = complement(this.revealFor(st), st.text.length);
 				else if (this.cfg.scope === 'all') continue;
 				if (hidden && !hidden.length) continue;
@@ -1034,6 +1068,8 @@ class Plugin extends AppPlugin {
 			${this.seg('typing', [['last', 'Last letter only'], ['scope', 'Same as above']])}
 			<div class="ds-when-last"><div class="ds-sec">When you pause</div>${this.seg('pause', [[0, 'Stay hidden'], [3000, 'Show after 3 s']])}</div>
 			<label class="ds-row"><input type="checkbox" data-key="startLocked"><span>Lock every panel as it opens</span></label>
+			<label class="ds-row"><input type="checkbox" data-key="lockOnBlur"><span>Auto-lock all when window loses focus</span></label>
+			<label class="ds-row"><input type="checkbox" data-key="altPeek"><span>Hold Alt to peek hovered/active line</span></label>
 			<button type="button" class="ds-more">All settings…</button>`;
 		this.wireControls(pop);
 		pop.querySelector('.ds-more').addEventListener('click', () => { this.closePop(); this.openPage(); });
@@ -1117,7 +1153,9 @@ class Plugin extends AppPlugin {
 <div class="ds-when-last"><div class="ds-label">When you pause</div>${this.seg('pause', [[0, 'Stay hidden'], [3000, 'Show after 3 s']])}</div>
 <div class="ds-label">Panels</div>
 <label class="ds-row"><input type="checkbox" data-key="startLocked"><span>Lock every panel as it opens</span></label>
-<div class="ds-hint">Lock or unlock one panel with the lock beside its split-view button (right-click it for these options), or with the commands "DontSpy: lock all panels" and "DontSpy: unlock all panels".</div>
+<label class="ds-row"><input type="checkbox" data-key="lockOnBlur"><span>Auto-lock all panels when window loses focus</span></label>
+<label class="ds-row"><input type="checkbox" data-key="altPeek"><span>Hold Alt to temporarily peek the hovered or active line</span></label>
+<div class="ds-hint">Lock or unlock one panel with the lock beside its split-view button (right-click it for these options), press Alt+Shift+L as a panic lock/unlock shortcut, or use the Command Palette.</div>
 </div></div-scrollable>`;
 		const root = host.querySelector('.ds-page'), pad = root.querySelector('.ds-pad');
 		this.page = { root, pad };

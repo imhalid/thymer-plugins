@@ -4,7 +4,7 @@
   "icon": "ti-calendar-bolt",
   "off": false,
   "item_name": "Note",
-  "description": "Date words typed in a line (yarın sabah, 2 gün önce, saat 5, next monday, three days after) become date tags once the caret leaves the line",
+  "description": "Turkish and English date, time, and range phrases (yarin 14:00-16:00, pazartesiden cumaya, 15-20 aralik, bu hafta sonu, 2026 Q2, saat 5'i ceyrek gece, 15 dk sonra) become native Thymer date tags once the caret leaves the line",
   "show_sidebar_items": true,
   "show_cmdpal_items": true,
   "views": [],

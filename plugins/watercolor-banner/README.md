@@ -6,7 +6,9 @@ Two drawings in pencil and watercolour for every page, drawn from the page, afte
 
 ## The header
 
-One of seven scenes: mountains, a coast, a lighthouse at dusk whose beam turns, a meadow with gusts in the grass, a lake whose reflection wavers, a forest in drifting mist, dunes. Words in the title or the tags pick one (sea, beach, light, idea, garden, lake, journal, forest, desert, mountain, ... in English and Turkish), else the title's seed does; a command picks another.
+One of ten scenes: mountains, a coast, a lighthouse whose beam turns, a meadow with gusts in the grass, a lake whose reflection wavers, a forest in drifting mist, dunes, a sakura river with an arched bridge and drifting petals, a mountaintop observatory under stars and moon phase, and an alpine village with glowing windows and chimney smoke. Words in the title or the tags pick one (in English and Turkish), else the title's seed does; a command picks another.
+
+Time of day (`dawn`, `day`, `golden`, `dusk`, `night`) follows your local clock or page tags (`#night`, `#dawn`, `#sunset`, ...) and live weather (`rain`, `snow`, `petals`, `fireflies`) adapts to season, tags, scene and tasks. Journal pages use their entry date for season and lunar phase.
 
 What the page decides, in every scene:
 
@@ -50,6 +52,10 @@ On a dark theme the same picture is drawn with light instead of pigment: the was
 
 - `Watercolor Banner: another scene for this page` (kept on this device)
 - `Watercolor Banner: back to this page's own scene`
+- `Watercolor Banner: switch palette` (`classic`, `autumn`, `botanical`, `ink`, `pastel`, `nocturne`)
+- `Watercolor Banner: switch paper texture` (`cold-press`, `rough`, `smooth`, `parchment`)
+- `Watercolor Banner: switch time of day` (`auto`, `day`, `dawn`, `golden`, `dusk`, `night`)
+- `Watercolor Banner: switch weather` (`auto`, `clear`, `rain`, `snow`, `petals`, `fireflies`)
 - `Watercolor Banner: another footer sketch for this page` (kept on this device)
 - `Watercolor Banner: paint this page again`
 - `Watercolor Banner: motion on or off`
@@ -58,7 +64,29 @@ On a dark theme the same picture is drawn with light instead of pigment: the was
 
 ## Settings
 
-Under `custom` in the Configuration: `"exclude": ["Journal"]` skips collections by name.
+Under `custom` in the Configuration (all optional):
+
+```json
+"custom": {
+  "exclude": ["Journal"],
+  "palette": "classic",
+  "paper": "cold-press",
+  "timeOfDay": "auto",
+  "weather": "auto",
+  "bleed": 1.0,
+  "intensity": 1.0,
+  "bannerHeight": 210
+}
+```
+
+- `exclude`: collections to skip, by name.
+- `palette`: colour theme (`"classic"`, `"autumn"`, `"botanical"`, `"ink"`, `"pastel"`, `"nocturne"`).
+- `paper`: paper grain (`"cold-press"`, `"rough"`, `"smooth"`, `"parchment"`).
+- `timeOfDay`: `"auto"` (follows clock + tags) or fixed `"day"`, `"dawn"`, `"golden"`, `"dusk"`, `"night"`.
+- `weather`: `"auto"` (follows season, scene, tags, tasks) or fixed `"clear"`, `"rain"`, `"snow"`, `"petals"`, `"fireflies"`.
+- `bleed`: watercolour warp & bloom strength (`0.3`–`1.8`, default `1.0`).
+- `intensity`: pigment / glow density (`0.5`–`1.5`, default `1.0`).
+- `bannerHeight`: banner strip height in pixels (`120`–`360`, default `210`).
 
 ## Credits
 

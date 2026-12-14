@@ -25,6 +25,10 @@ const HS_NOISE_SECONDS = 2;
 const HS_SILENCE = 1e-4;
 const HS_CUT_SECONDS = 0.012;
 const HS_OFF_KEY = 'hud-sounds:off';
+const HS_PACK_KEY = 'hud-sounds:pack';
+const HS_VOL_KEY = 'hud-sounds:vol';
+const HS_PACKS = ['spaceship', 'wood', 'minimal'];
+const HS_VOLS = [0.25, 0.5, 0.75, 1.0];
 const HS_SILENT = { stop() {} };
 
 function hsEngine(volume) {
@@ -140,6 +144,11 @@ function hsEngine(volume) {
 			try { localStorage.setItem(HS_OFF_KEY, next ? '0' : '1'); } catch (e) { /* this session only */ }
 			if (next) unlock(); else graph?.context.suspend();
 		},
+		setVolume(v) {
+			volume = Math.max(0, Math.min(1, v));
+			if (graph) graph.master.gain.setTargetAtTime(volume, graph.context.currentTime, 0.02);
+		},
+		getVolume: () => volume,
 		play(list) {
 			if (!playable()) return HS_SILENT;
 			const started = list.map((v) => safely(() => start(v))).filter(Boolean);
@@ -160,8 +169,22 @@ const hsNote = (d) => 329.63 * 2 ** Math.floor(d / 5) * HS_PENTATONIC[((d % 5) +
 const hsClick = (f, gain, more = {}) => ({ filter: 'bandpass', f, q: 3, decay: 0.005, gain, ...more });
 const HS_STATUS_DEGREE = { started: 7, waiting: 6, important: 11, alert: 12, starred: 13, discuss: 8, billable: 9, canceled: 3 };
 
-function hsSounds(engine) {
-	const at = (pan, list) => engine.play(list.map((v) => ({ pan, ...v })));
+function hsSounds(engine, getPack) {
+	const shape = (v) => {
+		const pack = getPack();
+		if (pack === 'wood') {
+			return v.filter
+				? { ...v, f: v.f * 0.48, q: 4.5, decay: v.decay * 1.4, gain: v.gain * 0.85 }
+				: { ...v, f: v.f * 0.5, wave: 'triangle', index: 0, decay: v.decay * 1.15, wet: Math.max(v.wet || 0, 0.14), gain: v.gain * 0.95 };
+		}
+		if (pack === 'minimal') {
+			return v.filter
+				? { ...v, f: v.f * 1.1, decay: v.decay * 0.65, gain: v.gain * 0.45 }
+				: { ...v, wave: 'sine', index: 0, decay: v.decay * 0.55, wet: 0, gain: v.gain * 0.45 };
+		}
+		return v;
+	};
+	const at = (pan, list) => engine.play(list.map((v) => ({ pan, ...shape(v) })));
 	const latch = (pan, a, b, g) => at(pan, [hsClick(a, g[0]), hsClick(b, g[1], { delay: 0.012 })]);
 	return {
 		/** A task is done: two notes resolving upward (Spaceship's pin). */
@@ -182,6 +205,8 @@ function hsSounds(engine) {
 		pick: (p) => at(p, [hsClick(1800, 0.26), hsClick(3000, 0.18, { delay: 0.01 }), { f: hsNote(10), decay: 0.04, gain: 0.07, delay: 0.015 }, { f: hsNote(14), decay: 0.08, gain: 0.06, delay: 0.05 }]),
 		/** Another page is opened (Spaceship's hand-off). */
 		page: (p) => at(p, [hsClick(3000, 0.16), hsClick(2000, 0.2, { delay: 0.012 }), { f: hsNote(10), index: 1.2, decay: 0.04, gain: 0.05, delay: 0.04 }]),
+		/** Text copied to clipboard. */
+		copy: (p) => at(p, [hsClick(3200, 0.14, { decay: 0.003 }), { f: hsNote(12), decay: 0.035, gain: 0.045, delay: 0.015 }]),
 		latch: (p) => latch(p, 2200, 3200, [0.3, 0.2]),
 	};
 }
@@ -200,9 +225,13 @@ function hsCaretPan() {
 
 class Plugin extends AppPlugin {
 	onLoad() {
-		const vol = Number(this.getConfiguration()?.custom?.volume);
-		this.engine = hsEngine(Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 0.7);
-		this.s = hsSounds(this.engine);
+		const storedVol = Number(localStorage.getItem(HS_VOL_KEY));
+		const cfgVol = Number(this.getConfiguration()?.custom?.volume);
+		const vol = Number.isFinite(storedVol) && storedVol > 0 ? storedVol : Number.isFinite(cfgVol) ? cfgVol : 0.7;
+		const savedPack = localStorage.getItem(HS_PACK_KEY) || this.getConfiguration()?.custom?.pack || 'spaceship';
+		this.pack = HS_PACKS.includes(savedPack) ? savedPack : 'spaceship';
+		this.engine = hsEngine(Math.max(0, Math.min(1, vol)));
+		this.s = hsSounds(this.engine, () => this.pack);
 		this.last = new Map();   // sound name -> when it last played, so a burst (a paste, a multi-line delete) is one sound
 		const play = (name, ...args) => {
 			const now = performance.now();
@@ -274,29 +303,55 @@ class Plugin extends AppPlugin {
 			if (m && e.target?.closest?.('.autocomplete--option') && m.contains(e.target)) { this.picked = true; play('pick', hsPanOf(m)); }
 		};
 		document.addEventListener('pointerdown', this.onPick, true);
+		this.onCopy = () => play('copy', hsCaretPan());
+		document.addEventListener('copy', this.onCopy, true);
 
-		this.ui.addCommandPaletteCommand({
-			label: 'HUD Sounds: turn on/off', icon: 'ti-headphones',
-			onSelected: () => {
-				this.engine.setOn(!this.engine.isOn());
-				this.ui.addToaster?.({ title: 'HUD Sounds', message: this.engine.isOn() ? 'On' : 'Off', dismissible: true, autoDestroyTime: 1400 });
-				if (this.engine.isOn()) setTimeout(() => this.s.latch(0), 150);
-			},
-		});
-		this.ui.addCommandPaletteCommand({
-			label: 'HUD Sounds: play every sound', icon: 'ti-music',
-			onSelected: () => {
-				const board = [['open', 0], ['move', -0.3, 1], ['move', -0.1, 2], ['move', 0.1, 3], ['pick', 0], ['menu', 0.3], ['line', -0.4], ['status', -0.2, 'started'], ['done', 0], ['remove', 0.2], ['page', 0.5]];
-				board.forEach(([name, ...args], i) => setTimeout(() => this.s[name](...args), 700 + i * 450));
-			},
-		});
+		this.commands = [
+			this.ui.addCommandPaletteCommand({
+				label: 'HUD Sounds: turn on/off', icon: 'ti-headphones',
+				onSelected: () => {
+					this.engine.setOn(!this.engine.isOn());
+					this.ui.addToaster?.({ title: 'HUD Sounds', message: this.engine.isOn() ? 'On' : 'Off', dismissible: true, autoDestroyTime: 1400 });
+					if (this.engine.isOn()) setTimeout(() => this.s.latch(0), 150);
+				},
+			}),
+			this.ui.addCommandPaletteCommand({
+				label: 'HUD Sounds: switch sound pack', icon: 'ti-adjustments',
+				onSelected: () => {
+					this.pack = HS_PACKS[(HS_PACKS.indexOf(this.pack) + 1) % HS_PACKS.length];
+					try { localStorage.setItem(HS_PACK_KEY, this.pack); } catch { /* ignore */ }
+					this.ui.addToaster?.({ title: 'HUD Sounds', message: `Pack: ${this.pack}`, dismissible: true, autoDestroyTime: 1600 });
+					setTimeout(() => this.s.done(0), 120);
+				},
+			}),
+			this.ui.addCommandPaletteCommand({
+				label: 'HUD Sounds: cycle volume', icon: 'ti-volume',
+				onSelected: () => {
+					const cur = this.engine.getVolume();
+					const next = HS_VOLS.find((v) => v > cur + 0.05) ?? HS_VOLS[0];
+					this.engine.setVolume(next);
+					try { localStorage.setItem(HS_VOL_KEY, String(next)); } catch { /* ignore */ }
+					this.ui.addToaster?.({ title: 'HUD Sounds', message: `Volume: ${Math.round(next * 100)}%`, dismissible: true, autoDestroyTime: 1400 });
+					setTimeout(() => this.s.latch(0), 100);
+				},
+			}),
+			this.ui.addCommandPaletteCommand({
+				label: 'HUD Sounds: play every sound', icon: 'ti-music',
+				onSelected: () => {
+					const board = [['open', 0], ['move', -0.3, 1], ['move', -0.1, 2], ['move', 0.1, 3], ['pick', 0], ['menu', 0.3], ['line', -0.4], ['copy', 0.1], ['status', -0.2, 'started'], ['done', 0], ['remove', 0.2], ['page', 0.5]];
+					board.forEach(([name, ...args], i) => setTimeout(() => this.s[name](...args), 700 + i * 450));
+				},
+			}),
+		];
 	}
 
 	onUnload() {
 		for (const id of this.eventIds || []) this.events.off(id);
+		for (const cmd of this.commands || []) cmd?.remove?.();
 		this.mo?.disconnect();
 		document.removeEventListener('keydown', this.onKey, true);
 		document.removeEventListener('pointerdown', this.onPick, true);
+		document.removeEventListener('copy', this.onCopy, true);
 		this.engine?.close();
 	}
 }

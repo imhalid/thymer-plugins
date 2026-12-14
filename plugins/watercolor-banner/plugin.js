@@ -23,9 +23,11 @@
  * On a dark theme the same picture is drawn with light instead of pigment: the washes glow on the page's colour and the
  * pencil is chalk.
  *
- * The header is one of seven scenes: mountains, a coast, a lighthouse on a headland at dusk, a meadow, a lake mirroring its
- * mountains, a forest in mist, dunes. Words in the title or the tags pick one (sea, beach, light, idea, garden, lake,
- * journal, forest, desert, mountain, ... in English and Turkish), else the title's seed does; a command picks another.
+ * The header is one of ten scenes: mountains, a coast, a lighthouse on a headland, a meadow, a lake mirroring its
+ * mountains, a forest in mist, dunes, a sakura river with an arched bridge, a mountaintop observatory under stars,
+ * and an alpine village. Words in the title or tags pick one (in English and Turkish), else the title's seed does;
+ * a command picks another. Time of day (dawn, day, golden, dusk, night) and live weather (rain, snow, sakura petals,
+ * fireflies) adapt to the clock, tags, season and tasks, or can be cycled via commands or `custom` settings.
  *
  * What the page decides, in every scene:
  *   title       the seed: where everything stands
@@ -45,13 +47,18 @@
  * Commands:
  *   - Watercolor Banner: another scene for this page (kept on this device)
  *   - Watercolor Banner: back to this page's own scene
+ *   - Watercolor Banner: switch palette (classic, autumn, botanical, ink, pastel, nocturne)
+ *   - Watercolor Banner: switch paper texture (cold-press, rough, smooth, parchment)
+ *   - Watercolor Banner: switch time of day (auto, day, dawn, golden, dusk, night)
+ *   - Watercolor Banner: switch weather (auto, clear, rain, snow, petals, fireflies)
  *   - Watercolor Banner: another footer sketch for this page (kept on this device)
  *   - Watercolor Banner: paint this page again
  *   - Watercolor Banner: motion on or off
  *   - Watercolor Banner: footer on or off
  *   - Watercolor Banner: turn on or off (on this device)
  *
- * Configuration (`custom`, optional): "exclude": ["Journal", ...] collection names to skip.
+ * Configuration (`custom`, optional): "exclude": ["Journal", ...], "palette", "paper", "timeOfDay", "weather",
+ * "bleed" (0.3..1.8), "intensity" (0.5..1.5), "bannerHeight" (120..360).
  */
 
 const WCB_OFF_KEY = 'wcbanner:off';
@@ -59,6 +66,15 @@ const WCB_STILL_KEY = 'wcbanner:still';
 const WCB_NOFOOT_KEY = 'wcbanner:nofoot';
 const WCB_KIND_KEY = 'wcbanner:kinds';     // { record guid: scene kind } for pages given another scene
 const WCB_FOOT_KEY = 'wcbanner:feet';      // { record guid: n } for pages turned to another sketchbook page
+const WCB_PALETTE_KEY = 'wcbanner:palette';
+const WCB_PAPER_KEY = 'wcbanner:paper';
+const WCB_TOD_KEY = 'wcbanner:tod';
+const WCB_WEATHER_KEY = 'wcbanner:weather';
+const PALETTES = ['classic', 'autumn', 'botanical', 'ink', 'pastel', 'nocturne'];
+const PAPERS = ['cold-press', 'rough', 'smooth', 'parchment'];
+const TODS = ['auto', 'day', 'dawn', 'golden', 'dusk', 'night'];
+const WEATHERS = ['auto', 'clear', 'rain', 'snow', 'petals', 'fireflies'];
+const WEATHER_ID = { clear: 0, rain: 1, snow: 2, petals: 3, fireflies: 4 };
 const HEAD_H = 150;           // the header's height in world pixels
 const FOOT_H = 300;           // the footer's (one world pixel to a CSS pixel)
 const PAINT_S = 2.6;          // painting in: the pencil, then the washes
@@ -106,6 +122,50 @@ const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t
 const mixC = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 const cssC = (c, a = 1) => `rgba(${Math.round(clamp(c[0], 0, 1) * 255)},${Math.round(clamp(c[1], 0, 1) * 255)},${Math.round(clamp(c[2], 0, 1) * 255)},${a})`;
 const WHITE = [1, 1, 1];
+const lumOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+/** Maps a base pigment colour into one of the palette themes while keeping contrast and identity. */
+function applyPalette(c, palette = 'classic') {
+	if (!palette || palette === 'classic') return c;
+	const l = lumOf(c);
+	switch (palette) {
+		case 'autumn': {
+			// warm russet, ochre, burnt sienna, deep plum shadows
+			const warm = [clamp(c[0] * 1.15 + 0.14, 0, 1), clamp(c[1] * 0.86 + 0.04, 0, 1), clamp(c[2] * 0.56, 0, 1)];
+			return mixC(c, warm, 0.72);
+		}
+		case 'botanical': {
+			// sage, viridian, moss, soft dusty rose accents
+			const green = [clamp(c[0] * 0.72 + 0.06, 0, 1), clamp(c[1] * 1.06 + 0.08, 0, 1), clamp(c[2] * 0.78 + 0.04, 0, 1)];
+			return mixC(c, green, 0.68);
+		}
+		case 'ink': {
+			// sumi-e monochrome wash: payne's grey & warm umber, preserving subtle crimson/ochre seals
+			const isWarmAccent = c[0] - c[2] > 0.36 && c[0] > 0.62;
+			const mono = mixC([0.20, 0.23, 0.28], [0.84, 0.80, 0.74], clamp(l * 1.08, 0, 1));
+			return isWarmAccent ? mixC(mono, [0.72, 0.24, 0.24], 0.45) : mono;
+		}
+		case 'pastel': {
+			// airy light gouache-watercolour blend
+			const desat = mixC(c, [l, l, l], 0.22);
+			return mixC(desat, WHITE, 0.34);
+		}
+		case 'nocturne': {
+			// twilight indigo, teal, violet, silver moonlight
+			const cool = [clamp(c[0] * 0.66 + 0.05, 0, 1), clamp(c[1] * 0.78 + 0.06, 0, 1), clamp(c[2] * 1.18 + 0.12, 0, 1)];
+			return mixC(c, cool, 0.75);
+		}
+		default: return c;
+	}
+}
+
+/** Lunar phase 0..1 (0 = new moon, 0.5 = full moon) for a Date, using a known synodic reference. */
+function moonPhase(date) {
+	const d = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
+	const synodic = 29.53058867;
+	const days = (d.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 86400000;
+	return ((days / synodic) % 1 + 1) % 1;
+}
 
 // pigments for white paper
 const PIGMENTS = {
@@ -228,7 +288,11 @@ function readPage(record, collection, items) {
 		}
 	}
 	let created = null;
-	try { created = record.getCreatedAt?.() || null; } catch { /* none */ }
+	try { created = record.getJournalDetails?.()?.date || record.getCreatedAt?.() || null; } catch { /* none */ }
+	if (created && !(created instanceof Date)) {
+		const parsed = new Date(created);
+		created = isNaN(parsed.getTime()) ? null : parsed;
+	}
 	const list = [...tags.values()].sort((a, b) => b.count - a.count || a.first - b.first);
 	const page = { guid: record.guid, title, seed: wcbFnv(title), tags: list, c, created, collection: collection?.getName?.() || '' };
 	// what changes the pictures: an edit that only adds a word or two to a long text does not
@@ -242,9 +306,12 @@ function readPage(record, collection, items) {
 
 // ------------------------------------------------------------------------------------------------------- the scenes
 
-const KINDS = ['mountains', 'coast', 'lighthouse', 'meadow', 'lake', 'forest', 'dunes'];
+const KINDS = ['mountains', 'coast', 'lighthouse', 'meadow', 'lake', 'forest', 'dunes', 'sakura', 'observatory', 'village'];
 // words in the title or the tags that call for a scene (matched on the text without accents, lower case)
 const KIND_HINTS = [
+	['sakura', /sakura|cherry|kiraz|blossom|japan|japon|zen|poem|siir|haiku|river|nehir|bridge|kopru/],
+	['observatory', /observatory|gozlemevi|\bstar|yildiz|space|uzay|astro|cosmos|kozm|\bmoon\b|\bay\b|research|arastirma|science|bilim|physics|fizik|math|matematik|dream|ruya/],
+	['village', /village|\bkoy\b|town|kasaba|\bhome\b|\bev\b|house|cabin|kulube|alps|\balp\b|family|aile|cozy|huzur|story|hikaye|novel|roman/],
 	['lighthouse', /lighthouse|fener|beacon|idea|fikir|light|isik|guide|rehber|vision|vizyon/],
 	['coast', /\bsea\b|deniz|sahil|beach|coast|plaj|tatil|holiday|vacation|ocean|okyanus|sail|yelken|island|summer/],
 	['lake', /lake|\bgol\b|journal|gunluk|diary|reflect|dusun|calm|sakin|mirror|ayna|retro/],
@@ -257,6 +324,37 @@ function kindOf(page) {
 	const text = plain([page.title, ...page.tags.map((t) => t.name)].join(' '));
 	for (const [kind, re] of KIND_HINTS) if (re.test(text)) return kind;
 	return KINDS[page.seed % KINDS.length];
+}
+function clockTimeOfDay() {
+	const h = new Date().getHours();
+	if (h >= 5 && h < 8) return 'dawn';
+	if (h >= 8 && h < 16) return 'day';
+	if (h >= 16 && h < 19) return 'golden';
+	if (h >= 19 && h < 21) return 'dusk';
+	return 'night';
+}
+function resolveTimeOfDay(page, kind, pref) {
+	if (pref && pref !== 'auto' && TODS.includes(pref)) return pref;
+	const text = plain([page.title, ...page.tags.map((t) => t.name)].join(' '));
+	if (/\bnight\b|gece|midnight|geceyarisi|nocturne/.test(text)) return 'night';
+	if (/dusk|twilight|alacakaranlik|evening|aksam/.test(text)) return 'dusk';
+	if (/sunset|golden|gunbatimi/.test(text)) return 'golden';
+	if (/dawn|sunrise|sabah|morning|safak/.test(text)) return 'dawn';
+	if (kind === 'observatory') return 'night';
+	if (kind === 'lighthouse') return 'dusk';
+	return clockTimeOfDay();
+}
+function resolveWeather(page, kind, season, tod, pref) {
+	if (pref && pref !== 'auto' && WEATHERS.includes(pref)) return pref;
+	const text = plain([page.title, ...page.tags.map((t) => t.name)].join(' '));
+	if (/rain|yagmur|storm|firtina|drizzle/.test(text)) return 'rain';
+	if (/snow|\bkar\b|winter|\bkis\b|frost|blizzard/.test(text)) return 'snow';
+	if (/sakura|blossom|petal|kiraz|cicek/.test(text) || kind === 'sakura') return 'petals';
+	if (/firefl|atesboceg/.test(text)) return 'fireflies';
+	if (season === 'winter' && ['mountains', 'forest', 'village', 'lake', 'observatory'].includes(kind)) return 'snow';
+	if ((tod === 'dusk' || tod === 'night') && ['meadow', 'forest', 'lake', 'village'].includes(kind)) return 'fireflies';
+	if (page.c.tasks >= 4 && page.c.done / page.c.tasks < 0.25 && kind !== 'dunes') return 'rain';
+	return 'clear';
 }
 
 // The forms of a range: height 0..1 at world x (already divided by the zoom), for a seed. A tag always has the same form.
@@ -306,7 +404,7 @@ function makeRange(S, o) {
 }
 
 /** Everything the header is, in world units, before it is painted at a size and in a theme. */
-function buildScene(page, kindOverride) {
+function buildScene(page, kindOverride, opts = {}) {
 	const R = wcbRng(page.seed ^ 0x5bd1e995), c = page.c;
 	const house = PIGMENTS[HOUSE[wcbFnv(page.collection || 'house') % HOUSE.length]];
 	const lead = page.tags.slice(0, 4), rest = page.tags.slice(4, 10);
@@ -316,18 +414,29 @@ function buildScene(page, kindOverride) {
 	const done = c.tasks ? c.done / c.tasks : null;
 	const clear = done === null ? R() : done;            // how fair the weather is
 	const kind = KINDS.includes(kindOverride) ? kindOverride : kindOf(page);
+	const season = month < 0 ? 'summer' : [11, 0, 1].includes(month) ? 'winter' : [2, 3, 4].includes(month) ? 'spring' : [5, 6, 7].includes(month) ? 'summer' : 'autumn';
+	const tod = resolveTimeOfDay(page, kind, opts.todPref);
+	const weather = resolveWeather(page, kind, season, tod, opts.weatherPref);
 	const S = {
 		page, R, kind, house, lead, rest, zw,
+		palette: PALETTES.includes(opts.palette) ? opts.palette : 'classic',
+		tod, weather, moon: moonPhase(page.created),
 		zoom: lerp(1.3, 0.78, zw),                       // a short note is a close view, a long text a wide one
 		loose: clamp(0.35 + 0.35 * (proseish - lineish) / Math.max(4, proseish + lineish) + R.range(-0.12, 0.12), 0.05, 0.85),
-		season: month < 0 ? 'summer' : [11, 0, 1].includes(month) ? 'winter' : [2, 3, 4].includes(month) ? 'spring' : [5, 6, 7].includes(month) ? 'summer' : 'autumn',
+		season,
 		years: page.created ? (Date.now() - page.created.getTime()) / 3.156e10 : 0,
-		clear, sky: mixC(house, PIGMENTS.cerulean, 0.35), tints: rest.map((t) => tagPigment(t.name)),
-		horizon: 76, dusk: false, ranges: [],
+		clear: weather === 'rain' ? Math.min(clear, 0.25) : clear,
+		sky: mixC(house, PIGMENTS.cerulean, 0.35), tints: rest.map((t) => tagPigment(t.name)),
+		horizon: 76, dusk: tod === 'dusk' || tod === 'night', ranges: [],
 		windSpeed: lerp(7, 16, clamp((c.tasks - c.done) / 8, 0, 1)) * (R() < 0.5 ? -1 : 1),
-		air: { water: null, glitter: 0, wobble: 0, beam: null, grass: null, mist: null },
+		air: {
+			water: null, glitter: 0, wobble: 0, beam: null, grass: null, mist: null,
+			weather: WEATHER_ID[weather] || 0,
+			stars: tod === 'night' ? (kind === 'observatory' ? 1 : 0.65) : tod === 'dusk' ? 0.3 : 0,
+		},
 	};
-	S.sun = { x: R.range(-230, 230), y: lerp(26, 46, clear) + R.range(-4, 4), r: R.range(8, 12) };
+	const sunY = tod === 'golden' || tod === 'dawn' ? lerp(50, 62, R()) : tod === 'dusk' ? S.horizon - 4 : lerp(24, 44, S.clear);
+	S.sun = { x: R.range(-230, 230), y: sunY + R.range(-3, 3), r: R.range(8, 12) * (tod === 'golden' ? 1.25 : 1) };
 	S.pig = (i, fallback) => (lead[i] ? tagPigment(lead[i].name) : fallback);
 	S.formOf = (i, fallback) => (lead[i] ? FAMILY_NAMES[wcbFnv('form:' + lead[i].name) % FAMILY_NAMES.length] : fallback);
 	S.seedOf = (i) => (page.seed ^ wcbFnv('range' + i + (lead[i] ? lead[i].name : ''))) >>> 0;
@@ -374,8 +483,8 @@ const BUILD = {
 	},
 	lighthouse(S) {
 		BUILD.coast(S);
-		S.dusk = true;
-		S.sun = { x: S.R.range(-160, 160), y: S.horizon - 3, r: S.R.range(10, 13) };
+		S.dusk = S.tod === 'dusk' || S.tod === 'night';
+		if (S.tod === 'dusk' || S.tod === 'golden' || S.tod === 'dawn') S.sun = { x: S.R.range(-160, 160), y: S.horizon - 3, r: S.R.range(10, 13) };
 		S.side = S.R() < 0.5 ? -1 : 1;
 		S.edge = S.R.range(55, 105);
 		const plateau = S.horizon - S.R.range(14, 22), seed = S.seedOf(0), side = S.side, edge = S.edge;
@@ -461,6 +570,71 @@ const BUILD = {
 		S.front = S.ranges[n - 1];
 		S.middle = S.ranges[n - 2];
 	},
+	sakura(S) {
+		S.horizon = S.R.range(72, 80);
+		S.water = S.R.range(98, 108);
+		// distant misty peak (Fuji-inspired cone) and gentle hills
+		S.ranges.push(makeRange(S, {
+			family: 'cone', seed: S.seedOf(2), depth: 1, density: 0.34, amp: 44, base: S.horizon + 6,
+			color: aerial(S, S.pig(1, mixC(PIGMENTS.indigo, PIGMENTS.cerulean, 0.4)), 0.85),
+		}));
+		S.ranges.push(makeRange(S, {
+			tag: S.lead[0], family: 'rolling', seed: S.seedOf(0), depth: 0.45, density: 0.56, amp: 20, base: S.water - 4,
+			color: aerial(S, S.lead[0] ? mixC(tagPigment(S.lead[0].name), PIGMENTS.sap, 0.45) : mixC(PIGMENTS.sap, PIGMENTS.rose, 0.2), 0.45),
+		}));
+		S.bank = makeRange(S, {
+			family: 'rolling', seed: S.seedOf(1), depth: 0, density: 0.68, amp: 10, base: 126,
+			color: mixC(PIGMENTS.sap, PIGMENTS.ochre, 0.25),
+		});
+		S.front = S.bank;
+		S.middle = S.ranges[1];
+		S.bridgeX = S.R.range(-80, 80);
+		S.air.water = [S.water, 128];
+		S.air.wobble = 0.65;
+		S.air.glitter = 0.55;
+		S.air.mist = [S.horizon + 2, S.water - 8];
+	},
+	observatory(S) {
+		S.horizon = S.R.range(74, 82);
+		const n = clamp(S.lead.length + 1, 2, 4);
+		for (let i = 0; i < n; i++) {
+			const depth = n > 1 ? (n - 1 - i) / (n - 1) : 0, t = n - 1 - i;
+			const family = i === n - 1 ? 'rolling' : S.formOf(t, S.R.pick(['jagged', 'cone']));
+			const baseCol = mixC(PIGMENTS.indigo, PIGMENTS.payne, 0.35);
+			S.ranges.push(makeRange(S, {
+				tag: S.lead[t], family, seed: S.seedOf(t), depth, density: lerp(0.86, 0.4, depth),
+				amp: lerp(26, 46, depth) * FAMILY_AMP[family], base: lerp(124, 82, depth),
+				color: aerial(S, S.lead[t] ? mixC(tagPigment(S.lead[t].name), baseCol, 0.55) : baseCol, depth * 0.7),
+			}));
+		}
+		S.front = S.ranges[n - 1];
+		S.middle = S.ranges[Math.max(0, n - 2)];
+		// pick the highest crest point on the middle ridge for the observatory dome
+		let peakX = S.R.range(-120, 120), peakY = Infinity;
+		for (let x = -160; x <= 160; x += 4) { const y = S.middle.y(x); if (y < peakY) { peakY = y; peakX = x; } }
+		S.dome = { x: peakX, y: peakY };
+		S.air.mist = S.ranges.slice(0, 3).map((r) => r.base - r.amp * 0.15);
+	},
+	village(S) {
+		S.horizon = S.R.range(70, 78);
+		// alpine peaks behind + cozy terraced valley slopes
+		S.ranges.push(makeRange(S, {
+			family: 'jagged', seed: S.seedOf(3), depth: 1, density: 0.38, amp: 46, base: S.horizon + 8,
+			color: aerial(S, mixC(S.house, PIGMENTS.payne, 0.45), 0.85),
+		}));
+		const midCol = S.season === 'winter' ? mixC(PIGMENTS.cerulean, WHITE, 0.55) : S.season === 'autumn' ? mixC(PIGMENTS.ochre, PIGMENTS.sap, 0.45) : mixC(PIGMENTS.sap, PIGMENTS.viridian, 0.4);
+		S.ranges.push(makeRange(S, {
+			tag: S.lead[1], family: 'rolling', seed: S.seedOf(1), depth: 0.5, density: 0.62, amp: 20, base: 102,
+			color: aerial(S, S.lead[1] ? mixC(tagPigment(S.lead[1].name), midCol, 0.5) : midCol, 0.35),
+		}));
+		S.ranges.push(makeRange(S, {
+			tag: S.lead[0], family: 'rolling', seed: S.seedOf(0), depth: 0, density: 0.78, amp: 16, base: 122,
+			color: S.lead[0] ? mixC(tagPigment(S.lead[0].name), midCol, 0.55) : midCol,
+		}));
+		S.front = S.ranges[2];
+		S.middle = S.ranges[1];
+		S.air.mist = [S.horizon + 6, 98];
+	},
 };
 
 // ------------------------------------------------------------------------------------------------- painting: a painter
@@ -493,13 +667,13 @@ function radial(rand, n, amp, kmin, kmax, offset) {
  * The tools both bands paint with, into a wash and a pencil layer of w x h device pixels. Wash colours are pigments by
  * day and light at night (the shader treats them so); the pencil is graphite by day and chalk at night.
  */
-function makePainter(w, h, worldH, dark, paper, seed, loose) {
+function makePainter(w, h, worldH, dark, paper, seed, loose, palette = 'classic') {
 	const k = h / worldH;
 	const pt = {
-		k, dark, paper, seed, loose, worldH, X0: -w / 2 / k - 14, X1: w / 2 / k + 14,
+		k, dark, paper, seed, loose, worldH, palette, X0: -w / 2 / k - 14, X1: w / 2 / k + 14,
 		wash: makeLayer(w, h, k), pen: makeLayer(w, h, k), R: wcbRng(seed ^ 0x2545F491),
-		P: (c) => (dark ? glow(c) : c),
-		lead: dark ? mixC(paper, [0.93, 0.94, 0.98], 0.82) : [0.22, 0.24, 0.30],
+		P: (c) => { const pc = applyPalette(c, palette); return dark ? glow(pc) : pc; },
+		lead: dark ? mixC(paper, [0.93, 0.94, 0.98], 0.82) : palette === 'ink' ? [0.16, 0.17, 0.21] : [0.22, 0.24, 0.30],
 		lw: 0.5 / Math.pow(Math.min(1, k / 2), 0.4),       // a thin pencil stays visible on a small strip
 	};
 	const { wash, pen } = pt;
@@ -517,7 +691,8 @@ function makePainter(w, h, worldH, dark, paper, seed, loose) {
 				if (i) s += Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]);
 				return [q[0] + wob * (noise1(s * 0.05, s0) - 0.5) * 2, q[1] + wob * (noise1(s * 0.05, s0 + 3) - 0.5) * 2, s];
 			});
-			pen.strokeStyle = cssC(o.color ? (dark ? mixC(glow(o.color), pt.lead, 0.25) : o.color) : pt.lead);
+			const col = o.color ? applyPalette(o.color, palette) : null;
+			pen.strokeStyle = cssC(col ? (dark ? mixC(glow(col), pt.lead, 0.25) : col) : pt.lead);
 			pen.lineWidth = pt.lw * (o.w ?? 1);
 			const chunk = 14;
 			for (let i = 0; i < out.length - 1; i += chunk) {
@@ -722,19 +897,68 @@ const textWidth = (str, size) => {
 // --------------------------------------------------------------------------------------------------- painting: header
 
 function paintHeader(S, w, h, dark, paper) {
-	const pt = makePainter(w, h, HEAD_H, dark, paper, S.page.seed, S.loose);
+	const pt = makePainter(w, h, HEAD_H, dark, paper, S.page.seed, S.loose, S.palette);
 	paintSky(pt, S);
 	PAINT[S.kind](pt, S);
 	return pt.finish();
 }
 
+function paintMoon(pt, x, y, r, phase) {
+	const haloCol = pt.dark ? [0.85, 0.88, 0.98] : PIGMENTS.lemon;
+	pt.softBlob(x, y, r * 3.1, r * 3.1, haloCol, pt.dark ? 0.34 : 0.38);
+	// paper lifted out (or soft pale disc on dark) for the lit crescent/gibbous face
+	const lit = [], n = 36, k = Math.cos(phase * TAU); // +1 new, -1 full
+	const waxing = phase < 0.5;
+	for (let i = 0; i <= n; i++) {
+		const a = -Math.PI / 2 + i / n * Math.PI;
+		lit.push([x + Math.cos(a) * r * (waxing ? 1 : -1), y + Math.sin(a) * r]);
+	}
+	for (let i = n; i >= 0; i--) {
+		const a = -Math.PI / 2 + i / n * Math.PI;
+		lit.push([x + Math.cos(a) * r * k * (waxing ? 1 : -1), y + Math.sin(a) * r]);
+	}
+	pt.white(lit, pt.dark ? 0.85 : 0.92);
+	pt.arc(x, y, r, r, 0, TAU * 0.92, { w: 0.65, a: 0.55, twice: false });
+	// faint maria dots on fuller phases
+	if (Math.abs(phase - 0.5) < 0.28) {
+		pt.softBlob(x - r * 0.2, y - r * 0.15, r * 0.32, r * 0.24, PIGMENTS.payne, pt.dark ? 0.12 : 0.18);
+		pt.softBlob(x + r * 0.18, y + r * 0.2, r * 0.25, r * 0.2, PIGMENTS.payne, pt.dark ? 0.1 : 0.15);
+	}
+}
+
 function paintSky(pt, S) {
-	const { dark } = pt, sun = S.sun;
-	if (S.dusk) {
+	const { dark } = pt, sun = S.sun, tod = S.tod || (S.dusk ? 'dusk' : 'day');
+	if (tod === 'night') {
+		// luminous watercolour night: deep indigo/violet wash overhead, gentle teal/cerulean aurora band
+		pt.cells(240, (ci, r, x) => {
+			pt.softBlob(x + r.range(0, 240), r.range(-4, 24), r.range(180, 290), r.range(30, 46), mixC(PIGMENTS.indigo, PIGMENTS.violet, r.range(0.15, 0.5)), dark ? 0.22 : 0.42);
+			pt.softBlob(x + r.range(0, 240), S.horizon - r.range(12, 26), r.range(160, 260), r.range(18, 28), mixC(PIGMENTS.indigo, PIGMENTS.teal, 0.4), dark ? 0.15 : 0.26);
+		});
+		if (S.kind === 'observatory' || S.clear > 0.55) {
+			// soft Milky Way / aurora ribbon sweeping diagonally across the sky
+			pt.cells(160, (ci, r, x) => {
+				const cx = x + r.range(0, 160), cy = 28 + Math.sin(cx * 0.012 + S.page.seed) * 14;
+				const auraCol = S.kind === 'observatory' ? mixC(PIGMENTS.teal, PIGMENTS.violet, r.range(0.2, 0.8)) : mixC(PIGMENTS.cerulean, PIGMENTS.violet, 0.5);
+				pt.softBlob(cx, cy, r.range(70, 130), r.range(10, 18), auraCol, dark ? 0.2 : 0.24);
+			});
+		}
+	} else if (tod === 'dusk') {
 		// blue hour: the sky deepens overhead and burns low along the horizon
 		pt.cells(240, (ci, r, x) => {
 			pt.softBlob(x + r.range(0, 240), r.range(-6, 18), r.range(170, 280), r.range(26, 40), mixC(PIGMENTS.indigo, PIGMENTS.violet, 0.35), dark ? 0.16 : 0.36);
 			pt.softBlob(x + r.range(0, 240), S.horizon - r.range(8, 18), r.range(160, 260), r.range(14, 22), mixC(PIGMENTS.rose, PIGMENTS.orange, r.range(0.2, 0.7)), dark ? 0.2 : 0.42);
+		});
+	} else if (tod === 'dawn') {
+		// cool morning violet-blue above, peach and pale lemon lifting at the horizon
+		pt.cells(240, (ci, r, x) => {
+			pt.softBlob(x + r.range(0, 240), r.range(0, 22), r.range(160, 260), r.range(22, 34), mixC(PIGMENTS.cerulean, PIGMENTS.violet, 0.3), dark ? 0.12 : 0.22);
+			pt.softBlob(x + r.range(0, 240), S.horizon - r.range(8, 18), r.range(170, 260), r.range(14, 24), mixC(PIGMENTS.rose, PIGMENTS.lemon, r.range(0.3, 0.75)), dark ? 0.16 : 0.32);
+		});
+	} else if (tod === 'golden') {
+		// late afternoon amber glow along the horizon
+		pt.cells(220, (ci, r, x) => {
+			pt.softBlob(x + r.range(0, 220), r.range(4, 26), r.range(150, 250), r.range(18, 32), mixC(S.sky, PIGMENTS.ochre, 0.25), dark ? 0.11 : 0.18);
+			pt.softBlob(x + r.range(0, 220), S.horizon - r.range(6, 16), r.range(170, 260), r.range(16, 26), mixC(PIGMENTS.ochre, PIGMENTS.orange, r.range(0.25, 0.7)), dark ? 0.18 : 0.35);
 		});
 	} else {
 		pt.cells(220, (ci, r, x) => {
@@ -744,22 +968,27 @@ function paintSky(pt, S) {
 	pt.cells(220, (ci, r, x) => {
 		if (S.tints.length && r() < 0.5) pt.softBlob(x + r.range(0, 220), r.range(20, 55), r.range(60, 140), r.range(10, 18), r.pick(S.tints), 0.14);
 	});
-	if (S.clear > 0.45 && !S.dusk) pt.softBlob(sun.x, S.horizon - 2, 360, 26, mixC(PIGMENTS.ochre, PIGMENTS.rose, 0.35), 0.28 * S.clear);
-	if (S.kind === 'dunes') pt.softBlob(sun.x, S.horizon, 420, 36, mixC(PIGMENTS.ochre, PIGMENTS.orange, 0.4), 0.3);
-	if (dark) {
-		pt.cells(48, (ci, r, x) => {      // stars, fewer under cloud
-			if (r() > 0.25 + 0.55 * S.clear + (S.dusk ? 0.3 : 0)) return;
-			pt.dot(x + r.range(0, 48), r.range(3, 52), r.range(0.25, 0.55), r.range(0.35, 0.9));
+	if (S.clear > 0.45 && tod === 'day') pt.softBlob(sun.x, S.horizon - 2, 360, 26, mixC(PIGMENTS.ochre, PIGMENTS.rose, 0.35), 0.28 * S.clear);
+	if (S.kind === 'dunes' && tod !== 'night') pt.softBlob(sun.x, S.horizon, 420, 36, mixC(PIGMENTS.ochre, PIGMENTS.orange, 0.4), 0.3);
+	if (dark || tod === 'night' || tod === 'dusk') {
+		const density = tod === 'night' ? (S.kind === 'observatory' ? 0.92 : 0.72) : dark ? 0.25 + 0.55 * S.clear : 0.28;
+		pt.cells(S.kind === 'observatory' ? 32 : 48, (ci, r, x) => {      // stars, fewer under cloud
+			if (r() > density) return;
+			const sx = x + r.range(0, S.kind === 'observatory' ? 32 : 48), sy = r.range(3, Math.min(58, S.horizon - 8)), sr = r.range(0.25, 0.65);
+			if (!dark && tod === 'night') pt.eraseBlob(sx, sy, sr * 2.2, sr * 2.2, 0.85);
+			pt.dot(sx, sy, sr, r.range(0.35, 0.9), dark ? WHITE : undefined);
 		});
 	}
-	if (S.clear > 0.25 || S.dusk || S.kind === 'dunes') {
-		const col = dark ? [0.86, 0.88, 0.95] : S.dusk ? PIGMENTS.orange : mixC(PIGMENTS.lemon, PIGMENTS.orange, 0.5 * S.clear);
+	if (tod === 'night') {
+		paintMoon(pt, sun.x, Math.min(sun.y, 34), clamp(sun.r * 0.92, 7.5, 11), S.moon);
+	} else if (S.clear > 0.25 || tod === 'dusk' || tod === 'golden' || tod === 'dawn' || S.kind === 'dunes') {
+		const col = dark ? [0.86, 0.88, 0.95] : tod === 'dusk' || tod === 'golden' ? PIGMENTS.orange : tod === 'dawn' ? PIGMENTS.rose : mixC(PIGMENTS.lemon, PIGMENTS.orange, 0.5 * S.clear);
 		pt.softBlob(sun.x, sun.y, sun.r * 2.6, sun.r * 2.6, col, dark ? 0.35 : 0.5);
 		const a0 = pt.R() * TAU;
 		pt.arc(sun.x, sun.y, sun.r, sun.r, a0, a0 + TAU * 0.88, { w: 0.8, a: 0.6 });
 	}
 	// clouds: a heap of puffs, the sky lifted out of it, a grey wash underneath and a pencil line along its top
-	const cloudy = S.kind === 'dunes' ? (1 - S.clear) * 0.4 : 1 - S.clear;
+	const cloudy = S.weather === 'rain' ? 0.92 : S.kind === 'dunes' || S.kind === 'observatory' ? (1 - S.clear) * 0.35 : 1 - S.clear;
 	pt.cells(260, (ci, r, x) => {
 		if (r() > 0.18 + 0.75 * cloudy) return;
 		const cx = x + r.range(0, 260), cy = r.range(16, Math.min(46, S.horizon - 18)), puffs = 3 + r.int(4), cw = r.range(7, 12);
@@ -778,7 +1007,7 @@ function paintSky(pt, S) {
 		const body = top.concat([[right, cy + 1.2], [left, cy + 1.2]]);
 		pt.erase(body, 0.75);
 		const hi = Math.min(...top.map((q) => q[1]));
-		const tone = S.dusk ? mixC(PIGMENTS.violet, PIGMENTS.rose, 0.4) : mixC(PIGMENTS.payne, S.sky, 0.3);
+		const tone = tod === 'night' ? PIGMENTS.indigo : tod === 'dusk' ? mixC(PIGMENTS.violet, PIGMENTS.rose, 0.4) : tod === 'golden' || tod === 'dawn' ? mixC(PIGMENTS.rose, PIGMENTS.ochre, 0.45) : mixC(PIGMENTS.payne, S.sky, 0.3);
 		const shade = pt.wash.createLinearGradient(0, hi + (cy - hi) * 0.35, 0, cy + 1.2);
 		shade.addColorStop(0, cssC(pt.P(tone), 0));
 		shade.addColorStop(1, cssC(pt.P(tone), 1));
@@ -786,11 +1015,13 @@ function paintSky(pt, S) {
 		pt.line(top, { w: 0.7, a: 0.55, wob: 0.5 });
 		pt.line([[left + cw * 0.4, cy + 1.2], [right - cw * r.range(0.4, 1.6), cy + 1.2]], { w: 0.55, a: 0.3, twice: false });
 	});
-	// birds, near the light
-	const birds = Math.min(S.page.c.quotes, 7);
-	for (let b = 0; b < birds; b++) {
-		const bx = sun.x + pt.R.range(-90, 90), by = pt.R.range(14, Math.min(48, S.horizon - 12)), s = pt.R.range(1.8, 3.2);
-		bird(pt, bx, by, s);
+	// birds, near the light (day / dawn / golden / dusk)
+	if (tod !== 'night') {
+		const birds = Math.min(S.page.c.quotes, 7);
+		for (let b = 0; b < birds; b++) {
+			const bx = sun.x + pt.R.range(-90, 90), by = pt.R.range(14, Math.min(48, S.horizon - 12)), s = pt.R.range(1.8, 3.2);
+			bird(pt, bx, by, s);
+		}
 	}
 }
 
@@ -1076,9 +1307,9 @@ function boats(pt, S, top, bottom) {
 		boat(pt, b.x, y, lerp(2.6, 6, t), R.pick([PIGMENTS.madder, PIGMENTS.ochre, WHITE, S.house]), b.painted);
 	});
 }
-function pier(pt, S, yAt) {
+function pier(pt, S, yAt, xRange = [-160, 160]) {
 	if (!S.page.c.code) return;
-	const x0 = pt.R.range(-160, 160), base = yAt(x0), far = [x0 + pt.R.range(-30, 30), S.horizon + 14];
+	const x0 = pt.R.range(xRange[0], xRange[1]), base = yAt(x0), far = [x0 + pt.R.range(-25, 25), S.horizon + 14];
 	const rails = [[[x0 - 4, base], [far[0] - 1, far[1]]], [[x0 + 4, base], [far[0] + 1, far[1]]]];
 	for (const r of rails) pt.line(r, { w: 0.65, a: 0.8, twice: false, wob: 0.1 });
 	pt.glaze([rails[0][0], rails[0][1], rails[1][1], rails[1][0]], mixC(PIGMENTS.umber, SAND, 0.5), 0.18, { rough: 0.2, passes: 1 });
@@ -1190,7 +1421,7 @@ const PAINT = {
 			const x = S.side * (S.edge + 52 + i * 11), y = S.cliffY(x);
 			if (y !== null) cairn(pt, x, y + 1, i === 0 && S.page.c.h1 > 0, pt.R);
 		}
-		if (S.page.c.code) pier(pt, S, () => S.horizon + 34);
+		if (S.page.c.code) pier(pt, S, () => S.horizon + 34, S.side > 0 ? [-190, -25] : [25, 190]);
 		beachPaint(pt, { ...S, beach: { ...S.beach, mask: (x) => (S.cliffY(x) === null ? 1 : 0), h(x) { return S.beach.h(x); }, y(x) { return S.cliffY(x) === null ? S.beach.y(x) : HEAD_H + 30; } } });
 	},
 	meadow(pt, S) {
@@ -1222,7 +1453,7 @@ const PAINT = {
 			const rg = R() < 0.5 ? middle : S.ranges[Math.max(1, S.ranges.length - 3)];
 			roundTree(pt, t.x, rg.y(t.x) + 1, R.range(4, 7), seasonLeaf(S, R), t.painted, R);
 		});
-		if (c.code) windmill(pt, tx + R.pick([-1, 1]) * R.range(130, 220), middle.y(tx) + 1, R.range(16, 22));
+		if (c.code) { const wx = tx + R.pick([-1, 1]) * R.range(130, 220); windmill(pt, wx, middle.y(wx) + 1, R.range(16, 22)); }
 		if (c.images > 0) { const [lx, ly] = lowestAt(middle, -200, 200); pond(pt, lx, ly + 6, R.range(28, 46)); }
 		// grass and flowers in front
 		const flowers = S.lead.length ? S.lead.map((t) => tagPigment(t.name)) : [PIGMENTS.rose, PIGMENTS.lemon, WHITE];
@@ -1350,7 +1581,262 @@ const PAINT = {
 		cairns(pt, S, (x) => front.y(x));
 		fence(pt, S, (x) => front.y(x) + 1);
 	},
+	sakura(pt, S) {
+		const R = pt.R, c = S.page.c, W = S.water;
+		// distant misty peak (with snow cap) and far bank
+		paintRange(pt, S, S.ranges[0], { snow: true, bottom: W + 1 });
+		paintRange(pt, S, S.ranges[1], { hatch: false, bottom: W + 1 });
+		// river surface + reflections of pink canopies & mountain
+		const water = mixC(PIGMENTS.cerulean, S.house, 0.28);
+		const gr = pt.wash.createLinearGradient(0, W, 0, HEAD_H);
+		gr.addColorStop(0, cssC(pt.P(water), 0.45));
+		gr.addColorStop(1, cssC(pt.P(mixC(water, PIGMENTS.rose, 0.2)), 0.75));
+		pt.glaze([[pt.X0, W], [pt.X1, W], [pt.X1, HEAD_H + 20], [pt.X0, HEAD_H + 20]], water, 0.45, { fill: gr, rough: 0.25 });
+		pt.cells(70, (ci, r, x) => pt.line([[x, W + r.range(-0.2, 0.2)], [x + 70 * r.range(0.65, 1), W + r.range(-0.2, 0.2)]], { w: 0.65, a: 0.55, twice: false, wob: 0.1 }));
+		pt.cells(40, (ci, r, x) => {
+			for (let i = 0; i < 3; i++) {
+				const yy = W + r.range(4, 24), xx = x + r.range(0, 40), len = r.range(4, 11);
+				pt.line([[xx, yy], [xx + len, yy]], { w: 0.45, a: 0.32, twice: false, wob: 0.1 });
+			}
+		});
+		// distant pagoda when page has code blocks
+		if (c.code) {
+			const px = S.bridgeX + (S.bridgeX > 0 ? -1 : 1) * R.range(95, 150), pb = S.middle.y(px) + 1;
+			pagoda(pt, px, pb, R.range(22, 28));
+		}
+		// arched wooden footbridge over the river
+		archBridge(pt, S.bridgeX, W + 4, 48, 12);
+		// sakura trees along the far bank (main pair + tasks mapped to trees)
+		const sakuraCols = [mixC(PIGMENTS.rose, WHITE, 0.35), mixC(PIGMENTS.rose, WHITE, 0.15), mixC(PIGMENTS.rose, PIGMENTS.violet, 0.18)];
+		sakuraTree(pt, S.bridgeX - 44, W + 1, R.range(18, 24), sakuraCols[0], true, R, W);
+		sakuraTree(pt, S.bridgeX + 46, W + 1, R.range(16, 22), sakuraCols[1], true, R, W);
+		const n = Math.min(c.tasks, 14);
+		if (n) spread(R, n, Math.min(c.done, n), R.range(-130, 130), R.range(14, 20)).forEach((t) => {
+			if (Math.abs(t.x - S.bridgeX) < 30) return;
+			sakuraTree(pt, t.x, W + 1, R.range(11, 17), R.pick(sakuraCols), t.painted, R, W);
+		});
+		// lotus pads / stone lantern on water when images exist
+		if (c.images > 0) {
+			const lx = S.bridgeX + (S.bridgeX > 0 ? -65 : 65), ly = W + 14;
+			for (let i = 0; i < 4; i++) {
+				const dx = R.range(-12, 12), dy = R.range(-3, 4);
+				pt.glaze(ell(lx + dx, ly + dy, 3.5, 1.4, 0, TAU, 14), PIGMENTS.sap, 0.55, { rough: 0.2, passes: 1 });
+				pt.arc(lx + dx, ly + dy, 3.5, 1.4, 0, TAU, { w: 0.45, a: 0.5, twice: false });
+			}
+			pt.softBlob(lx, ly - 1, 2.2, 1.6, PIGMENTS.rose, 0.8);
+		}
+		// foreground grassy bank + scattered fallen petals
+		paintRange(pt, S, S.bank, { hatch: false });
+		pt.cells(36, (ci, r, x) => {
+			for (let i = 0; i < 6; i++) {
+				const fx = x + r.range(0, 36), fy = S.bank.y(fx) + r.range(1, 14);
+				pt.softBlob(fx, fy, 1.5, 0.9, r.pick(sakuraCols), 0.72);
+			}
+		});
+		cairns(pt, S, (x) => S.bank.y(x) + 3);
+		fence(pt, S, (x) => S.bank.y(x) + 2);
+	},
+	observatory(pt, S) {
+		const R = pt.R, c = S.page.c;
+		// faint geometric constellation lines in the upper sky (more with headings/quotes)
+		const groups = clamp(1 + Math.floor((c.headings + c.quotes) / 2), 1, 4);
+		for (let g = 0; g < groups; g++) {
+			const cx = (g - (groups - 1) / 2) * 145 + R.range(-35, 35), cy = R.range(16, 36);
+			const stars = Array.from({ length: 4 + R.int(3) }, (_, k) => [cx + (k - 2) * R.range(12, 22), cy + R.range(-12, 12)]);
+			for (let k = 0; k < stars.length - 1; k++) {
+				pt.line([stars[k], stars[k + 1]], { w: 0.4, a: pt.dark ? 0.42 : 0.32, twice: false, wob: 0.08 });
+			}
+			for (const [sx, sy] of stars) {
+				pt.softBlob(sx, sy, 2.4, 2.4, pt.dark ? WHITE : PIGMENTS.lemon, pt.dark ? 0.55 : 0.45);
+				pt.dot(sx, sy, 0.75, 0.95, pt.dark ? WHITE : undefined);
+			}
+		}
+		// distant ranges, middle ridge with observatory dome, foreground silhouette
+		S.ranges.forEach((rg, i) => {
+			paintRange(pt, S, rg, { snow: S.season === 'winter' && i < S.ranges.length - 1 });
+			if (rg === S.middle) {
+				observatoryDome(pt, S.dome.x, S.dome.y + 1.5, 22, S.tod === 'night' || S.tod === 'dusk');
+				if (c.code) masts(pt, S, (x) => S.middle.y(x));
+			}
+		});
+		// pines and glowing trail lanterns for tasks along the mountain slope
+		const n = Math.min(c.tasks, 18);
+		if (n) spread(R, n, Math.min(c.done, n), S.dome.x + R.range(-90, 90), R.range(9, 13)).forEach((t) => {
+			if (Math.abs(t.x - S.dome.x) < 18) return;
+			const ty = S.front.y(t.x) + 2;
+			fir(pt, t.x, ty, R.range(8, 13), mixC(PIGMENTS.indigo, PIGMENTS.viridian, 0.4), t.painted);
+			if (t.painted) {
+				pt.softBlob(t.x, ty - 2, 3.2, 3.2, PIGMENTS.lemon, 0.65);
+				pt.dot(t.x, ty - 2, 0.55, 0.9, PIGMENTS.orange);
+			}
+		});
+		if (c.images > 0) { const [lx, ly] = lowestAt(S.front, -200, 200); pond(pt, lx, ly + 5, R.range(30, 52)); }
+		cairns(pt, S, (x) => S.front.y(x) + 1);
+		fence(pt, S, (x) => S.front.y(x) + 2);
+	},
+	village(pt, S) {
+		const R = pt.R, c = S.page.c, warmNight = S.tod === 'dusk' || S.tod === 'night' || S.tod === 'golden';
+		paintRange(pt, S, S.ranges[0], { snow: true });
+		paintRange(pt, S, S.ranges[1], { snow: S.season === 'winter', hatch: false });
+		// cozy alpine village cluster nestled along the middle valley slope
+		const hubX = R.range(-90, 90);
+		const cottages = clamp(3 + Math.min(c.tasks, 7), 3, 9);
+		const litCount = c.tasks ? Math.round(cottages * (c.done / c.tasks)) : cottages;
+		const houses = spread(R, cottages, litCount, hubX, R.range(18, 26));
+		if (c.code) { const sx = hubX + R.pick([-1, 1]) * R.range(48, 80); villageSpire(pt, sx, S.middle.y(sx) + 1, 24); }
+		houses.forEach((h, i) => {
+			const hx = h.x, hy = S.middle.y(hx) + R.range(1, 5), hw = R.range(7.5, 11.5), hh = R.range(5.5, 8.5);
+			cottage(pt, hx, hy, hw, hh, h.painted || warmNight, S.season === 'winter', R);
+			// gentle chimney smoke curl rising from lit cottages
+			if (h.painted || i % 2 === 0) {
+				const sx = hx + hw * 0.45, sy = hy - hh - hw * 0.55;
+				const pts = [];
+				for (let k = 0; k <= 10; k++) { const t = k / 10; pts.push([sx + Math.sin(t * 4 + i) * 2.5 + (S.windSpeed > 0 ? 1 : -1) * t * 7, sy - t * 14]); }
+				pt.line(pts, { w: 0.45, a: 0.35, twice: false, wob: 0.4 });
+			}
+		});
+		// alpine firs framing the cottages
+		pt.cells(46, (ci, r, x) => {
+			if (r() < 0.38) return;
+			const tx = x + r.range(4, 42);
+			if (houses.some((h) => Math.abs(h.x - tx) < 9)) return;
+			fir(pt, tx, S.middle.y(tx) + 3, r.range(8, 13), seasonLeaf(S, r), true);
+		});
+		paintRange(pt, S, S.front, { snow: S.season === 'winter', hatch: false });
+		// winding footpath curving across the foreground meadow
+		const pathL = [], pathR = [];
+		for (let i = 0; i <= 14; i++) {
+			const t = i / 14, px = hubX + Math.sin(t * 3.2) * 18 + (t - 0.5) * 40, py = lerp(S.front.y(px) + 1, HEAD_H + 4, t);
+			const pw = lerp(1.5, 5.5, t);
+			pathL.push([px - pw, py]);
+			pathR.unshift([px + pw, py]);
+		}
+		pt.glaze(pathL.concat(pathR), SAND, 0.42, { rough: 0.3, passes: 2 });
+		pt.line(pathL, { w: 0.45, a: 0.4, twice: false, wob: 0.25 });
+		pt.line(pathR.slice().reverse(), { w: 0.45, a: 0.4, twice: false, wob: 0.25 });
+		if (c.images > 0) { const [lx, ly] = lowestAt(S.front, -200, 200); pond(pt, lx, ly + 5, R.range(26, 42)); }
+		cairns(pt, S, (x) => S.front.y(x) + 2);
+		fence(pt, S, (x) => S.front.y(x) + 2);
+	},
 };
+
+function sakuraTree(pt, x, baseY, size, color, painted, r, waterY) {
+	const lean = r.range(-0.22, 0.22), topX = x + lean * size, topY = baseY - size * 0.72;
+	// gnarled trunk & fork branches
+	pt.line([[x - 0.9, baseY], [x + lean * size * 0.4 - 0.5, baseY - size * 0.42], [topX, topY]], { w: 1.05, a: 0.85, wob: 0.25 });
+	pt.line([[x + 0.9, baseY], [x + lean * size * 0.4 + 0.6, baseY - size * 0.4], [topX + 0.7, topY + 0.5]], { w: 0.7, a: 0.65, wob: 0.25 });
+	const branches = [[-0.65, -0.35], [0.68, -0.28], [-0.2, -0.58], [0.25, -0.52]];
+	for (const [bx, by] of branches) {
+		const ex = topX + bx * size, ey = topY + by * size;
+		pt.line([[topX, topY], [lerp(topX, ex, 0.5), lerp(topY, ey, 0.5) - 1], [ex, ey]], { w: 0.6, a: 0.7, twice: false, wob: 0.2 });
+		if (painted) {
+			pt.blobWash(ex, ey, size * r.range(0.32, 0.46), size * r.range(0.22, 0.34), color, 0.58, r, true);
+			pt.softBlob(ex - size * 0.08, ey - size * 0.06, size * 0.24, size * 0.16, WHITE, pt.dark ? 0.22 : 0.35);
+		}
+		pt.arc(ex, ey, size * 0.32, size * 0.22, Math.PI * 0.85, TAU * 1.05, { w: 0.55, a: 0.55, twice: false, wob: 0.4 });
+	}
+	if (waterY != null && painted) {
+		pt.softBlob(topX, waterY + (waterY - topY) * 0.45, size * 0.65, size * 0.18, color, 0.24);
+	}
+}
+
+function archBridge(pt, cx, y, span, rise) {
+	const top = [], bot = [], rail = [];
+	for (let i = 0; i <= 24; i++) {
+		const t = i / 24, xx = cx - span / 2 + t * span, arc = Math.sin(t * Math.PI) * rise;
+		top.push([xx, y - arc]);
+		bot.push([xx, y - arc + 2.6]);
+		rail.push([xx, y - arc - 3.6]);
+	}
+	const deck = top.concat(bot.slice().reverse());
+	pt.glaze(deck, PIGMENTS.madder, 0.65, { rough: 0.2, passes: 2 });
+	pt.line(top, { w: 0.85, a: 0.88, wob: 0.12 });
+	pt.line(bot, { w: 0.65, a: 0.75, twice: false, wob: 0.12 });
+	pt.line(rail, { w: 0.7, a: 0.82, twice: false, wob: 0.12, color: PIGMENTS.madder });
+	for (let i = 0; i <= 8; i++) {
+		const idx = Math.round(i / 8 * 24), p = top[idx], rp = rail[idx];
+		pt.line([p, [rp[0], rp[1] - (i === 0 || i === 4 || i === 8 ? 1.4 : 0)]], { w: 0.55, a: 0.8, twice: false, wob: 0.05 });
+		if (i === 2 || i === 6) pt.line([bot[idx], [bot[idx][0], y + 6]], { w: 0.65, a: 0.75, twice: false, wob: 0.05 });
+	}
+}
+
+function pagoda(pt, x, base, h) {
+	const tiers = 3;
+	for (let i = 0; i < tiers; i++) {
+		const t = i / tiers, ty = base - t * h * 0.78, w = lerp(9.5, 5, t), th = h * 0.24;
+		const body = [[x - w * 0.62, ty], [x - w * 0.56, ty - th], [x + w * 0.56, ty - th], [x + w * 0.62, ty]];
+		pt.glaze(body, mixC(SAND, PIGMENTS.umber, 0.35), 0.5, { rough: 0.2, passes: 1 });
+		pt.line(body, { w: 0.6, a: 0.8, twice: false, wob: 0.1 });
+		const eaves = [[x - w * 1.15, ty - th - 1.2], [x - w * 0.7, ty - th], [x, ty - th - 3.6], [x + w * 0.7, ty - th], [x + w * 1.15, ty - th - 1.2]];
+		pt.glaze(eaves, PIGMENTS.madder, 0.68, { rough: 0.15, passes: 1 });
+		pt.line(eaves, { w: 0.65, a: 0.85, twice: false, wob: 0.1 });
+	}
+	const spireTop = base - h;
+	pt.line([[x, base - h * 0.78 - 2], [x, spireTop]], { w: 0.65, a: 0.85, twice: false, wob: 0.05 });
+}
+
+function observatoryDome(pt, x, base, size, lit) {
+	const w = size * 0.52, wallH = size * 0.38, drumY = base - wallH;
+	// stone base cylinder
+	const drum = [[x - w, base], [x - w, drumY], [x + w, drumY], [x + w, base]];
+	pt.glaze(drum, mixC(WHITE, PIGMENTS.payne, 0.28), 0.62, { rough: 0.2, passes: 2 });
+	pt.line(drum, { w: 0.8, a: 0.9, wob: 0.12 });
+	// hemispherical dome
+	const dome = [];
+	for (let i = 0; i <= 24; i++) { const a = Math.PI + i / 24 * Math.PI; dome.push([x + Math.cos(a) * w, drumY + Math.sin(a) * w * 0.92]); }
+	pt.glaze(dome.concat([[x + w, drumY], [x - w, drumY]]), mixC(WHITE, PIGMENTS.cerulean, 0.2), 0.68, { rough: 0.25, passes: 2 });
+	pt.line(dome, { w: 0.85, a: 0.9, wob: 0.12 });
+	pt.line([[x - w - 1, drumY], [x + w + 1, drumY]], { w: 0.75, a: 0.85, twice: false, wob: 0.05 });
+	// dome slit + telescope peeking out
+	const slit = [[x + w * 0.15, drumY], [x + w * 0.05, drumY - w * 0.88], [x + w * 0.34, drumY - w * 0.82], [x + w * 0.42, drumY]];
+	pt.glaze(slit, lit ? PIGMENTS.lemon : PIGMENTS.indigo, lit ? 0.72 : 0.5, { rough: 0.15, passes: 1 });
+	pt.line(slit, { w: 0.6, a: 0.8, twice: false, wob: 0.05 });
+	// telescope barrel pointing skyward
+	pt.line([[x + w * 0.2, drumY - w * 0.35], [x + w * 0.82, drumY - w * 1.15]], { w: 1.5, a: 0.9, twice: false, wob: 0.05 });
+	if (lit) pt.softBlob(x + w * 0.24, drumY - w * 0.42, w * 0.65, w * 0.55, PIGMENTS.lemon, 0.48);
+	// small glowing study window on the drum
+	const win = [[x - w * 0.48, base - wallH * 0.3], [x - w * 0.48, base - wallH * 0.68], [x - w * 0.22, base - wallH * 0.68], [x - w * 0.22, base - wallH * 0.3]];
+	if (lit) {
+		pt.glaze(win, PIGMENTS.orange, 0.85, { rough: 0.1, passes: 1 });
+		pt.softBlob(x - w * 0.35, base - wallH * 0.5, 4.5, 3.8, PIGMENTS.lemon, 0.4);
+	}
+	pt.line(win.concat([win[0]]), { w: 0.5, a: 0.8, twice: false, wob: 0.05 });
+}
+
+function cottage(pt, x, base, w, h, lit, snow, r) {
+	const hw = w / 2, top = base - h, peak = top - w * 0.42;
+	const wall = [[x - hw, base], [x - hw, top], [x + hw, top], [x + hw, base]];
+	pt.glaze(wall, mixC(WHITE, SAND, 0.42), 0.58, { rough: 0.2, passes: 2 });
+	pt.line(wall, { w: 0.72, a: 0.86, wob: 0.12 });
+	const roof = [[x - hw - 1.5, top + 0.5], [x, peak], [x + hw + 1.5, top + 0.5]];
+	pt.glaze(roof, snow ? WHITE : r.pick([PIGMENTS.madder, PIGMENTS.sienna, PIGMENTS.umber]), snow ? 0.7 : 0.68, { rough: 0.2, passes: 2 });
+	if (snow && !pt.dark) pt.erase(roof, 0.8);
+	pt.line(roof, { w: 0.78, a: 0.9, twice: false, wob: 0.12 });
+	// stone chimney
+	const cx = x + hw * 0.45;
+	pt.line([[cx - 0.9, top - w * 0.16], [cx - 0.9, peak - 1.2], [cx + 0.9, peak - 1.2], [cx + 0.9, top - w * 0.06]], { w: 0.55, a: 0.8, twice: false, wob: 0.05 });
+	// warm lit windows
+	const wy = base - h * 0.52;
+	for (const wx of [x - hw * 0.42, x + hw * 0.42]) {
+		const win = [[wx - 1.1, wy + 1.2], [wx - 1.1, wy - 1.2], [wx + 1.1, wy - 1.2], [wx + 1.1, wy + 1.2]];
+		if (lit) {
+			pt.glaze(win, PIGMENTS.lemon, 0.9, { rough: 0.1, passes: 1 });
+			pt.softBlob(wx, wy, 3.8, 3.2, PIGMENTS.orange, 0.35);
+		}
+		pt.line(win.concat([win[0]]), { w: 0.45, a: 0.75, twice: false, wob: 0.05 });
+	}
+}
+
+function villageSpire(pt, x, base, h) {
+	const w = 4.2, top = base - h * 0.58, tip = base - h;
+	const tower = [[x - w, base], [x - w * 0.85, top], [x + w * 0.85, top], [x + w, base]];
+	pt.glaze(tower, mixC(WHITE, SAND, 0.45), 0.55, { rough: 0.2, passes: 1 });
+	pt.line(tower, { w: 0.75, a: 0.88, wob: 0.12 });
+	const spire = [[x - w * 0.95, top], [x, tip], [x + w * 0.95, top]];
+	pt.glaze(spire, PIGMENTS.payne, 0.72, { rough: 0.2, passes: 2 });
+	pt.line(spire, { w: 0.75, a: 0.9, twice: false, wob: 0.1 });
+	pt.arc(x, top + 3.5, 1.5, 1.5, 0, TAU, { w: 0.5, a: 0.75, twice: false });
+}
 
 // --------------------------------------------------------------------------------------------------- painting: footer
 // A picture in pencil and watercolour at the foot of every page (and the pen the start sheet draws its studies with).
@@ -1706,7 +2192,7 @@ const SMALL_STUDIES = ['cube', 'sine', 'flower', 'venn', 'seeds', 'octahedron', 
 
 function paintFooter(S, w, h, dark, paper, variant = 0) {
 	const seed = (S.page.seed ^ Math.imul(variant + 1, 0x51ED27)) >>> 0;
-	const pt = makePainter(w, h, FOOT_H, dark, paper, seed, 0.45);
+	const pt = makePainter(w, h, FOOT_H, dark, paper, seed, 0.45, S.palette);
 	pt.lw *= 1.45;      // a softer, darker pencil than the header's, as in a sketchbook
 	const R = wcbRng(seed), page = S.page;
 	const cols = page.tags.length ? page.tags.slice(0, 5).map((t) => tagPigment(t.name)).concat(FOOT_COLORS.slice(0, 2)) : FOOT_COLORS;
@@ -1971,9 +2457,9 @@ const dayKey = () => { const d = new Date(); return `${d.getFullYear()}-${d.getM
  * Paints the start sheet into w x h device pixels (world units are CSS pixels), with `hole` the cards' box in the same
  * units (x from the middle, y from the top) where nothing is drawn.
  */
-function paintStart(w, h, worldH, dark, paper, hole) {
+function paintStart(w, h, worldH, dark, paper, hole, palette = 'classic') {
 	const seed = wcbFnv('start:' + dayKey());
-	const pt = makePainter(w, h, worldH, dark, paper, seed, 0.4);
+	const pt = makePainter(w, h, worldH, dark, paper, seed, 0.4, palette);
 	const R = wcbRng(seed), W = pt.X1 - pt.X0 - 28, L = -W / 2, Rt = W / 2;
 	const hb = hole || [0, 0, 0, 0], pad = 14;
 	// how far a point is outside the cards' box (negative inside)
@@ -2067,7 +2553,7 @@ const WCB_COMMON = `
 // previous picture soaking away. Rendered into a texture; the air shader puts that on screen.
 const WCB_MEDIUM = WCB_COMMON + `
 	uniform sampler2D u_wash, u_pencil, u_prev;
-	uniform float u_t, u_soak, u_hasPrev, u_quick, u_loose, u_age, u_footer;
+	uniform float u_t, u_soak, u_hasPrev, u_quick, u_loose, u_age, u_footer, u_paperStyle, u_bleed, u_intensity;
 	uniform vec4 u_hole;
 
 	vec4 washAt(vec2 uv, float m) { return texture2D(u_wash, uv) * m; }
@@ -2076,14 +2562,39 @@ const WCB_MEDIUM = WCB_COMMON + `
 		vec2 frag = gl_FragCoord.xy, uv = frag / u_res;
 		vec2 wp = worldOf(frag), sp = wp + vec2(311., 57.);
 		float y01 = 1. - uv.y;
-		float tooth = .55 * vnoise(sp * 1.9) + .45 * vnoise(sp * .71 + 31.);
+		float tooth;
+		float grainAmp = 1.;
+		float bleed = clamp(u_bleed, .3, 1.8);
+		if (u_paperStyle > 2.5) {
+			// parchment: laid horizontal paper fibres with gentle grain
+			float laid = .5 + .5 * sin(sp.y * 2.4 + vnoise(sp * .14) * 2.2);
+			tooth = .45 * vnoise(sp * 1.6) + .35 * vnoise(sp * .6 + 19.) + .2 * laid;
+			grainAmp = .95;
+		} else if (u_paperStyle > 1.5) {
+			// smooth hot-press satin paper: subtle fine tooth, crisp edges
+			tooth = .5 + (vnoise(sp * 2.8) - .5) * .45;
+			grainAmp = .42;
+			bleed *= .68;
+		} else if (u_paperStyle > .5) {
+			// rough cold-press: heavy tooth, strong pigment granulation
+			tooth = .58 * vnoise(sp * .95) + .42 * vnoise(sp * .38 + 23.);
+			grainAmp = 1.45;
+			bleed *= 1.2;
+		} else {
+			// classic cold-press
+			tooth = .55 * vnoise(sp * 1.9) + .45 * vnoise(sp * .71 + 31.);
+		}
 		float blot = fbm(sp / 46.);
 		float soakP = clamp((.5 * fbm(sp / 70.) + .3 * fbm(sp / 19. + 3.) + .2 * tooth - .5) * 1.8 + .5, 0., 1.);
 
-		// the paper, a little yellowed when the page is old (by day only), most towards the band's outer edge
+		// the paper, a little yellowed when the page is old or on parchment (by day only), most towards the outer edge
 		vec3 paper = u_paper;
 		float outer = u_footer > 1.5 ? 1. : u_footer > .5 ? smoothstep(.2, 1., y01) : 1. - smoothstep(.3, 1., y01);
-		if (u_dark < .5) paper *= mix(vec3(1.), vec3(1., .955, .86), u_age * outer * (.55 + .6 * blot));
+		if (u_dark < .5) {
+			float warmAmt = u_age * outer * (.55 + .6 * blot);
+			if (u_paperStyle > 2.5) warmAmt = clamp(warmAmt + .28 * (.6 + .4 * tooth), 0., 1.);
+			paper *= mix(vec3(1.), vec3(1., .955, .86), warmAmt);
+		}
 		// the previous picture soaks into the paper: in patches where the paper drinks first, thin colour before dense
 		vec3 base = paper;
 		if (u_hasPrev > .5 && u_soak < 1.) {
@@ -2104,14 +2615,14 @@ const WCB_MEDIUM = WCB_COMMON + `
 			mw = smoothstep(0., .3, (u_t - .2) * 2.2 - .5 * uv.x - .8 * fbm(sp / 110. + 5.));
 		}
 
-		// the wash: its edge wanders and bleeds, and pigment collects at the rim
+		// the wash: its edge wanders and bleeds, pigment collects at the rim and forms subtle wet-on-wet blooms
 		vec2 px = u_scale / u_res;
-		vec2 warp = (vec2(fbm(sp / 27.), fbm(sp / 27. + vec2(41., 17.))) - .5) * (1.5 + 4.5 * u_loose)
-			+ (vec2(vnoise(sp / 4.), vnoise(sp / 4. + 9.)) - .5) * (.5 + .9 * u_loose);
+		vec2 warp = ((vec2(fbm(sp / 27.), fbm(sp / 27. + vec2(41., 17.))) - .5) * (1.5 + 4.5 * u_loose)
+			+ (vec2(vnoise(sp / 4.), vnoise(sp / 4. + 9.)) - .5) * (.5 + .9 * u_loose)) * bleed;
 		vec2 wuv = uv + warp * px * vec2(1., -1.);
 		vec4 c0 = washAt(wuv, mw);
 		vec4 near = vec4(0.), far = vec4(0.);
-		float reach = 2.5 + 4.5 * u_loose;
+		float reach = (2.5 + 4.5 * u_loose) * bleed;
 		for (int i = 0; i < 6; i++) {
 			float a = 1.0472 * float(i) + .3;
 			vec2 d = vec2(cos(a), sin(a));
@@ -2120,13 +2631,16 @@ const WCB_MEDIUM = WCB_COMMON + `
 		}
 		near /= 6.;
 		far /= 6.;
-		vec4 c = mix(c0, far, .2 + .4 * u_loose);
+		vec4 c = mix(c0, far, clamp((.2 + .4 * u_loose) * bleed, 0., .75));
 		float rim = max(c0.a - near.a, 0.) * 1.6 + max(c0.a - far.a, 0.) * .7;
-		float dens = c.a * (1. + rim / (c0.a + .1));
+		// wet-on-wet cauliflower backrun ring inside broader washes
+		float bField = fbm(sp / 24. + vec2(13., 7.));
+		float backrun = (smoothstep(.60, .74, bField) - smoothstep(.74, .88, bField)) * .22 * bleed;
+		float dens = c.a * (1. + rim * (.8 + .35 * bleed) / (c0.a + .1) + backrun);
 		dens *= .78 + .44 * blot;
-		dens *= 1. + (.55 + .3 * u_loose) * (tooth - .5);
+		dens *= 1. + (.55 + .3 * u_loose) * grainAmp * (tooth - .5);
 		dens *= 1. + .5 * mw * (1. - mw) * 4.;
-		dens = clamp(dens, 0., 1.3);
+		dens = clamp(dens * clamp(u_intensity, .5, 1.5), 0., 1.45);
 		vec3 pig = c.rgb / max(c.a, .001);
 		vec3 color;
 		if (u_dark > .5) {
@@ -2141,7 +2655,8 @@ const WCB_MEDIUM = WCB_COMMON + `
 		// the pencil: graphite on the same tooth (chalk at night, which covers)
 		vec4 p = texture2D(u_pencil, uv) * mp;
 		float grain = vnoise(sp * 2.6 + 11.);
-		float pa = clamp(p.a * (.5 + .95 * smoothstep(.22, .78, .6 * grain + .4 * tooth)), 0., 1.);
+		float toothCatch = mix(.78, .5 + .95 * smoothstep(.22, .78, .6 * grain + .4 * tooth), clamp(grainAmp, .35, 1.25));
+		float pa = clamp(p.a * toothCatch, 0., 1.);
 		vec3 pc = p.rgb / max(p.a, .001);
 		if (u_dark > .5) color = mix(color, pc, pa);
 		else color *= 1. - pa * (1. - pc);
@@ -2165,7 +2680,7 @@ const WCB_AIR = WCB_COMMON + `
 		float a = clamp(max(max(abs(c.r - u_paper.r), abs(c.g - u_paper.g)), abs(c.b - u_paper.b)) * 5., 0., 1.);
 		return vec4(clamp(c - u_paper * (1. - a), 0., a), a);
 	}
-	uniform float u_amb, u_w, u_glit, u_wob, u_tick, u_mistOn, u_sunX;
+	uniform float u_amb, u_w, u_glit, u_wob, u_tick, u_mistOn, u_sunX, u_weather, u_time, u_stars;
 	uniform vec4 u_off, u_beam, u_mistY;
 	uniform vec2 u_water, u_grass, u_wph;
 	float drifting(vec2 p, float a, float b, float w, float size) {
@@ -2233,6 +2748,117 @@ const WCB_AIR = WCB_COMMON + `
 			float halo = exp(-length(dl) / (3. + 26. * flash)) * (.55 + .45 * flash);
 			vec3 lightc = u_dark > .5 ? vec3(1., .94, .74) : vec3(1., .93, .68);
 			outc = mix(outc, lightc, clamp((bm + halo) * u_amb * u_beam.w, 0., .92));
+		}
+		// twinkling stars and an occasional shooting star at night / observatory
+		if (u_stars > 0. && wp.y < 68.) {
+			float skyFade = 1. - smoothstep(42., 68., wp.y);
+			vec2 sc = floor(wp / 11.);
+			float sh = hash(sc);
+			if (sh > .91) {
+				vec2 sp = (sc + vec2(.2 + .6 * hash(sc + 3.1), .2 + .6 * hash(sc + 7.7))) * 11.;
+				float tw = .5 + .5 * sin(u_time * (1.8 + 2.5 * sh) + sh * 40.);
+				float dotS = smoothstep(1.05, .15, length(wp - sp)) * tw * skyFade * u_stars * u_amb;
+				outc = mix(outc, vec3(1., .98, .92), dotS * (u_dark > .5 ? .72 : .42));
+			}
+			// quiet shooting star once every 14 seconds
+			float cycle = floor(u_time / 14.);
+			float ct = fract(u_time / 14.) * 14.;
+			if (ct < 1.15 && u_stars > .5) {
+				float pr = ct / 1.15;
+				vec2 origin = vec2((hash(vec2(cycle, 1.3)) - .5) * 320., 8. + hash(vec2(cycle, 4.7)) * 22.);
+				vec2 dir = normalize(vec2(hash(vec2(cycle, 9.2)) > .5 ? 1. : -1., .32));
+				vec2 head = origin + dir * pr * 95.;
+				vec2 rel = wp - head;
+				float along = dot(rel, -dir);
+				float perp = abs(rel.x * dir.y - rel.y * dir.x);
+				float trail = step(0., along) * (1. - smoothstep(0., 28., along)) * (1. - smoothstep(.2, 1.2, perp));
+				float env = sin(pr * 3.14159);
+				outc = mix(outc, vec3(1., .98, .9), trail * env * skyFade * u_amb * .85);
+			}
+		}
+		// ambient weather layers (faded cleanly near the page edge)
+		float edgeMask = 1. - smoothstep(106., 146., wp.y);
+		if (u_weather > .5 && u_weather < 1.5) {
+			// rain: two slanted streak layers
+			float rSum = 0.;
+			for (int i = 0; i < 2; i++) {
+				float fi = float(i);
+				float spd = 125. + fi * 45.;
+				vec2 q = vec2(wp.x + wp.y * .16 - u_time * (14. + fi * 6.), wp.y - u_time * spd);
+				vec2 cell = floor(vec2(q.x / (13. + fi * 5.), q.y / (24. + fi * 8.)));
+				vec2 f = fract(vec2(q.x / (13. + fi * 5.), q.y / (24. + fi * 8.)));
+				float h = hash(cell + fi * 19.3);
+				if (h > .76) {
+					float rx = abs(f.x - (.2 + .6 * hash(cell + 4.1)));
+					float streak = (1. - smoothstep(.01, .055, rx)) * smoothstep(.1, .45, f.y) * (1. - smoothstep(.65, .95, f.y));
+					rSum += streak * (.45 - fi * .14);
+				}
+			}
+			vec3 rainCol = u_dark > .5 ? vec3(.75, .84, .96) : vec3(.28, .36, .48);
+			outc = mix(outc, rainCol, clamp(rSum * u_amb * edgeMask, 0., .6));
+		} else if (u_weather > 1.5 && u_weather < 2.5) {
+			// snow: three softly swaying flake layers
+			float sSum = 0.;
+			for (int i = 0; i < 3; i++) {
+				float fi = float(i);
+				float sz = 16. + fi * 9.;
+				vec2 q = vec2(wp.x - u_time * (5. + fi * 2.5) + sin(u_time * (.9 + fi * .3) + wp.y * .05 + fi) * 4.5, wp.y - u_time * (16. + fi * 7.));
+				vec2 cell = floor(q / sz);
+				vec2 f = fract(q / sz);
+				float h = hash(cell + fi * 31.7);
+				if (h > .74) {
+					vec2 pos = vec2(.2 + .6 * hash(cell + 2.3), .2 + .6 * hash(cell + 6.7));
+					float r = length(f - pos) * sz;
+					sSum += (1. - smoothstep(.45, 1.35 + fi * .25, r)) * (.68 - fi * .16);
+				}
+			}
+			vec3 snowCol = u_dark > .5 ? vec3(.94, .96, 1.) : vec3(1.);
+			outc = mix(outc, snowCol, clamp(sSum * u_amb * edgeMask, 0., .85));
+		} else if (u_weather > 2.5 && u_weather < 3.5) {
+			// sakura petals: fluttering pink & pale rose petals drifting on the breeze
+			float pSum = 0.;
+			float pTint = 0.;
+			for (int i = 0; i < 2; i++) {
+				float fi = float(i);
+				float sz = 24. + fi * 12.;
+				vec2 q = vec2(wp.x - u_time * (13. + fi * 5.), wp.y - u_time * (9. + fi * 4.) + sin(u_time * 1.4 + wp.x * .04 + fi) * 4.);
+				vec2 cell = floor(q / sz);
+				vec2 f = fract(q / sz);
+				float h = hash(cell + fi * 43.1);
+				if (h > .76) {
+					vec2 pos = vec2(.2 + .6 * hash(cell + 5.1), .2 + .6 * hash(cell + 8.9));
+					vec2 dp = (f - pos) * sz;
+					float ang = u_time * (1.8 + h * 2.) + h * 15.;
+					float ca = cos(ang), sa = sin(ang);
+					vec2 rot = vec2(dp.x * ca - dp.y * sa, dp.x * sa + dp.y * ca);
+					float flut = .45 + .55 * abs(sin(u_time * 2.4 + h * 12.));
+					float dPet = length(vec2(rot.x / 2.2, rot.y / (.95 * flut)));
+					float m = (1. - smoothstep(.4, 1.05, dPet)) * (.72 - fi * .2);
+					pSum += m;
+					pTint += m * h;
+				}
+			}
+			vec3 petCol = mix(vec3(.98, .72, .80), vec3(1., .92, .94), clamp(pTint, 0., 1.));
+			outc = mix(outc, petCol, clamp(pSum * u_amb * edgeMask, 0., .82));
+		} else if (u_weather > 3.5) {
+			// fireflies: warm pulsing orbs drifting across the lower half
+			float lowMask = smoothstep(34., 62., wp.y) * edgeMask;
+			float fSum = 0.;
+			for (int i = 0; i < 2; i++) {
+				float fi = float(i);
+				float sz = 32. + fi * 14.;
+				vec2 cell = floor(wp / sz);
+				float h = hash(cell + fi * 57.3);
+				if (h > .76) {
+					vec2 baseP = (cell + vec2(.5, .5)) * sz;
+					vec2 drift = vec2(sin(u_time * (.6 + h * .5) + h * 19.), cos(u_time * (.5 + h * .4) + h * 11.)) * (sz * .32);
+					float pulse = pow(.5 + .5 * sin(u_time * (1.5 + h * 1.8) + h * 31.), 2.);
+					float dist = length(wp - (baseP + drift));
+					fSum += exp(-dist * dist / 5.5) * pulse * (.9 - fi * .25);
+				}
+			}
+			vec3 ffCol = u_dark > .5 ? vec3(1., .93, .52) : vec3(.98, .82, .28);
+			outc = mix(outc, ffCol, clamp(fSum * lowMask * u_amb, 0., .92));
 		}
 		gl_FragColor = finish(clamp(outc, 0., 1.));
 	}
@@ -2355,6 +2981,9 @@ class Stage {
 		gl.uniform1f(u.u_loose, o.loose);
 		gl.uniform1f(u.u_age, o.age);
 		gl.uniform1f(u.u_footer, o.footer === 'start' ? 2 : o.footer ? 1 : 0);
+		gl.uniform1f(u.u_paperStyle, o.paperStyle || 0);
+		gl.uniform1f(u.u_bleed, o.bleed ?? 1);
+		gl.uniform1f(u.u_intensity, o.intensity ?? 1);
 		const hole = o.hole || [0, 0, 0, 0];
 		gl.uniform4f(u.u_hole, hole[0], hole[1], hole[2], hole[3]);
 		gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -2386,6 +3015,9 @@ class Stage {
 		gl.uniform2f(u.u_wph, (now * 1.6) % TAU, (now * 1.1) % TAU);
 		gl.uniform1f(u.u_tick, Math.floor(now * 5) % 997);
 		gl.uniform1f(u.u_sunX, o.sunX || 0);
+		gl.uniform1f(u.u_weather, air.weather || 0);
+		gl.uniform1f(u.u_time, now % 3600);
+		gl.uniform1f(u.u_stars, air.stars || 0);
 		const beam = air.beam;
 		gl.uniform4f(u.u_beam, beam ? beam[0] : 0, beam ? beam[1] : 0, (now * 0.9) % TAU, beam ? 1 : 0);
 		gl.uniform2f(u.u_grass, air.grass ?? 0, air.grass != null ? 1 : 0);
@@ -2460,6 +3092,8 @@ class Plugin extends AppPlugin {
 		this.footArt = wcbRead(WCB_FOOT_KEY, {});
 		this.loading = new Set();
 		this.timers = new Map();      // record guid -> reload timer
+		this.eventIds = [];
+		this.commands = [];
 		this.raf = 0;
 		this.io = new IntersectionObserver((entries) => {
 			for (const e of entries) for (const s of this.strips.values()) if (s.wrap === e.target) s.visible = e.isIntersecting;
@@ -2467,13 +3101,16 @@ class Plugin extends AppPlugin {
 		});
 
 		const soon = () => { this.syncAll(); setTimeout(() => this.syncAll(), 120); setTimeout(() => this.syncAll(), 450); };
-		this.events.on('panel.navigated', soon);
-		this.events.on('panel.focused', soon);
-		this.events.on('panel.closed', soon);
-		this.events.on('record.updated', (ev) => this.reloadLater(ev.recordGuid, SETTLE_MS), { collection: '*' });
+		const on = (name, fn, opts) => { const id = this.events.on(name, fn, opts); if (id) this.eventIds.push(id); };
+		on('panel.navigated', soon);
+		on('panel.focused', soon);
+		on('panel.closed', soon);
+		on('record.updated', (ev) => this.reloadLater(ev.recordGuid, SETTLE_MS), { collection: '*' });
 		for (const name of ['lineitem.created', 'lineitem.updated', 'lineitem.deleted', 'lineitem.moved']) {
-			this.events.on(name, (ev) => this.reloadLater(ev.recordGuid, RELOAD_MS), { collection: '*' });
+			on(name, (ev) => this.reloadLater(ev.recordGuid, RELOAD_MS), { collection: '*' });
 		}
+		// refresh naturally as time-of-day shifts
+		this.clockTimer = setInterval(() => { if (this.todPref() === 'auto') this.syncAll(); }, 10 * 60 * 1000);
 		// another theme: the paper changes, so every picture is drawn again in it
 		let themeWait = 0;
 		this.themeMo = new MutationObserver(() => { clearTimeout(themeWait); themeWait = setTimeout(() => this.syncAll(), 30); });
@@ -2481,24 +3118,48 @@ class Plugin extends AppPlugin {
 		this.onVisible = () => { if (!document.hidden) this.kick(); };
 		document.addEventListener('visibilitychange', this.onVisible);
 
-		const toggle = (key) => () => { wcbWrite(key, !wcbRead(key, false)); this.syncAll(); this.kick(); };
-		this.ui.addCommandPaletteCommand({ label: 'Watercolor Banner: another scene for this page', icon: 'ti-dice', onSelected: () => this.nextKind() });
-		this.ui.addCommandPaletteCommand({ label: "Watercolor Banner: back to this page's own scene", icon: 'ti-arrow-back-up', onSelected: () => this.nextKind(true) });
-		this.ui.addCommandPaletteCommand({ label: 'Watercolor Banner: another footer sketch for this page', icon: 'ti-palette', onSelected: () => this.nextFoot() });
-		this.ui.addCommandPaletteCommand({ label: 'Watercolor Banner: paint this page again', icon: 'ti-refresh', onSelected: () => this.repaint() });
-		this.ui.addCommandPaletteCommand({ label: 'Watercolor Banner: motion on or off', icon: 'ti-player-play', onSelected: toggle(WCB_STILL_KEY) });
-		this.ui.addCommandPaletteCommand({ label: 'Watercolor Banner: footer on or off', icon: 'ti-layout-bottombar', onSelected: toggle(WCB_NOFOOT_KEY) });
-		this.ui.addCommandPaletteCommand({ label: 'Watercolor Banner: turn on or off', icon: 'ti-photo', onSelected: toggle(WCB_OFF_KEY) });
+		const addCmd = (opts) => { const h = this.ui.addCommandPaletteCommand(opts); if (h) this.commands.push(h); };
+		const toggle = (key, onMsg, offMsg) => () => {
+			const next = !wcbRead(key, false);
+			wcbWrite(key, next);
+			this.notify(next ? onMsg : offMsg);
+			this.syncAll();
+			this.kick();
+		};
+		const cycle = (key, customKey, list, label) => () => {
+			const cur = this.pref(key, customKey, list, list[0]);
+			const next = list[(list.indexOf(cur) + 1) % list.length];
+			wcbWrite(key, next);
+			for (const s of this.strips.values()) s.forcePaint = true;
+			this.notify(`${label}: ${next}`);
+			this.syncAll();
+		};
+		addCmd({ label: 'Watercolor Banner: another scene for this page', icon: 'ti-dice', onSelected: () => this.nextKind() });
+		addCmd({ label: "Watercolor Banner: back to this page's own scene", icon: 'ti-arrow-back-up', onSelected: () => this.nextKind(true) });
+		addCmd({ label: 'Watercolor Banner: switch palette', icon: 'ti-color-swatch', onSelected: cycle(WCB_PALETTE_KEY, 'palette', PALETTES, 'Palette') });
+		addCmd({ label: 'Watercolor Banner: switch paper texture', icon: 'ti-texture', onSelected: cycle(WCB_PAPER_KEY, 'paper', PAPERS, 'Paper') });
+		addCmd({ label: 'Watercolor Banner: switch time of day', icon: 'ti-sun-moon', onSelected: cycle(WCB_TOD_KEY, 'timeOfDay', TODS, 'Time of day') });
+		addCmd({ label: 'Watercolor Banner: switch weather', icon: 'ti-cloud-rain', onSelected: cycle(WCB_WEATHER_KEY, 'weather', WEATHERS, 'Weather') });
+		addCmd({ label: 'Watercolor Banner: another footer sketch for this page', icon: 'ti-palette', onSelected: () => this.nextFoot() });
+		addCmd({ label: 'Watercolor Banner: paint this page again', icon: 'ti-refresh', onSelected: () => this.repaint() });
+		addCmd({ label: 'Watercolor Banner: motion on or off', icon: 'ti-player-play', onSelected: toggle(WCB_STILL_KEY, 'Motion: off', 'Motion: on') });
+		addCmd({ label: 'Watercolor Banner: footer on or off', icon: 'ti-layout-bottombar', onSelected: toggle(WCB_NOFOOT_KEY, 'Footer: off', 'Footer: on') });
+		addCmd({ label: 'Watercolor Banner: turn on or off', icon: 'ti-photo', onSelected: toggle(WCB_OFF_KEY, 'Watercolor Banner: off', 'Watercolor Banner: on') });
 
+		this.applyBannerHeight();
 		soon();
 	}
 
 	onUnload() {
+		clearInterval(this.clockTimer);
+		for (const id of this.eventIds || []) { try { this.events.off(id); } catch { /* already off */ } }
+		for (const cmd of this.commands || []) { try { cmd.remove?.(); } catch { /* already removed */ } }
 		for (const t of this.timers.values()) clearTimeout(t);
 		cancelAnimationFrame(this.raf);
 		this.io.disconnect();
 		this.themeMo?.disconnect();
 		document.removeEventListener('visibilitychange', this.onVisible);
+		document.documentElement.style.removeProperty('--wcb-banner-height');
 		for (const heading of [...this.watched.keys()]) this.unwatch(heading);
 		for (const body of [...this.feet.keys()]) this.unwatchFoot(body);
 		for (const sk of [...this.strips.keys()]) this.drop(sk);
@@ -2507,10 +3168,35 @@ class Plugin extends AppPlugin {
 		document.querySelectorAll('.wcb-wrap, .wcb-foot, .wcb-start').forEach((n) => n.remove());
 	}
 
+	notify(message) {
+		try { this.ui.addToaster?.({ title: 'Watercolor Banner', message, dismissible: true, autoDestroyTime: 2200 }); } catch { /* ignore */ }
+	}
+
+	custom() { return this.getConfiguration()?.custom || {}; }
+	pref(storageKey, customKey, validList, fallback) {
+		const stored = wcbRead(storageKey, null);
+		if (stored && validList.includes(stored)) return stored;
+		const cfg = this.custom()[customKey];
+		if (typeof cfg === 'string' && validList.includes(cfg)) return cfg;
+		return fallback;
+	}
+	palette() { return this.pref(WCB_PALETTE_KEY, 'palette', PALETTES, 'classic'); }
+	paperName() { return this.pref(WCB_PAPER_KEY, 'paper', PAPERS, 'cold-press'); }
+	paperStyle() { return Math.max(0, PAPERS.indexOf(this.paperName())); }
+	todPref() { return this.pref(WCB_TOD_KEY, 'timeOfDay', TODS, 'auto'); }
+	weatherPref() { return this.pref(WCB_WEATHER_KEY, 'weather', WEATHERS, 'auto'); }
+	bleed() { const v = Number(this.custom().bleed); return Number.isFinite(v) ? clamp(v, 0.3, 1.8) : 1; }
+	intensity() { const v = Number(this.custom().intensity); return Number.isFinite(v) ? clamp(v, 0.5, 1.5) : 1; }
+	applyBannerHeight() {
+		const v = Number(this.custom().bannerHeight);
+		if (Number.isFinite(v) && v >= 120 && v <= 360) document.documentElement.style.setProperty('--wcb-banner-height', `${Math.round(v)}px`);
+		else document.documentElement.style.removeProperty('--wcb-banner-height');
+	}
+
 	moving() { return !wcbRead(WCB_STILL_KEY, false) && !wcbReduced(); }
 
 	excluded(collection) {
-		const list = this.getConfiguration()?.custom?.exclude;
+		const list = this.custom().exclude;
 		return Array.isArray(list) && !!collection && list.some((n) => plain(String(n)).trim() === plain(collection.getName()).trim());
 	}
 
@@ -2518,13 +3204,18 @@ class Plugin extends AppPlugin {
 		const record = this.ui.getActivePanel()?.getActiveRecord();
 		const page = record && this.pages.get(record.guid);
 		if (!page) return;
-		if (back) delete this.kinds[record.guid];
-		else {
+		let chosen;
+		if (back) {
+			delete this.kinds[record.guid];
+			chosen = kindOf(page);
+		} else {
 			const cur = this.kinds[record.guid] || kindOf(page);
-			this.kinds[record.guid] = KINDS[(KINDS.indexOf(cur) + 1) % KINDS.length];
+			chosen = KINDS[(KINDS.indexOf(cur) + 1) % KINDS.length];
+			this.kinds[record.guid] = chosen;
 		}
 		wcbWrite(WCB_KIND_KEY, this.kinds);
 		for (const s of this.strips.values()) if (s.guid === record.guid) s.forcePaint = true;
+		this.notify(back ? `Scene reset: ${chosen}` : `Scene: ${chosen}`);
 		this.syncAll();
 	}
 
@@ -2535,6 +3226,7 @@ class Plugin extends AppPlugin {
 		this.footArt[record.guid] = (this.footArt[record.guid] || 0) + 1;
 		wcbWrite(WCB_FOOT_KEY, this.footArt);
 		for (const s of this.strips.values()) if (s.guid === record.guid && s.foot) s.forcePaint = true;
+		this.notify(`Sketchbook page #${this.footArt[record.guid] + 1}`);
 		this.syncAll();
 	}
 
@@ -2655,7 +3347,8 @@ class Plugin extends AppPlugin {
 			hole = hole ? [Math.min(hole[0], b[0]), Math.min(hole[1], b[1]), Math.max(hole[2], b[2]), Math.max(hole[3], b[3])] : b;
 		}
 		if (hole) hole = hole.map((v, i) => (i < 2 ? Math.floor(v / 16) : Math.ceil(v / 16)) * 16);
-		const key = ['start', dayKey(), w, h, paper.map((v) => v.toFixed(3)).join(','), hole && hole.join(','), this.moving()].join('|');
+		const palette = this.palette(), paperStyle = this.paperStyle(), bleed = this.bleed(), intensity = this.intensity();
+		const key = ['start', dayKey(), w, h, paper.map((v) => v.toFixed(3)).join(','), hole && hole.join(','), this.moving(), palette, paperStyle, bleed, intensity].join('|');
 		let strip = this.strips.get(sk);
 		if (strip && strip.wrap === wrap && strip.key === key && strip.view.isConnected) return;
 		if (!strip || strip.wrap !== wrap) {
@@ -2670,8 +3363,8 @@ class Plugin extends AppPlugin {
 		const mode = this.moving() && (strip.guid !== 'start:' + dayKey() || strip.forcePaint) ? 'paint' : 'instant';
 		strip.forcePaint = false;
 		try {
-			const layers = paintStart(w, h, ch, dark, paper, hole);
-			strip.stage.show(layers, { mode, dark, paper, loose: 0.35, age: 0, wind: 0, worldH: ch, footer: 'start', air: null, hole: hole || [0, 0, 0, 0], sunX: 0 });
+			const layers = paintStart(w, h, ch, dark, paper, hole, palette);
+			strip.stage.show(layers, { mode, dark, paper, paperStyle, bleed, intensity, loose: 0.35, age: 0, wind: 0, worldH: ch, footer: 'start', air: null, hole: hole || [0, 0, 0, 0], sunX: 0 });
 		} catch (e) {
 			console.warn('[Watercolor Banner]', e);
 		}
@@ -2726,7 +3419,9 @@ class Plugin extends AppPlugin {
 		const paper = paperOf(wrap);
 		const dark = lightnessOf(paper) < 0.5;
 		const kind = foot ? String(this.footArt[record.guid] || 0) : this.kinds[record.guid] || '';
-		const key = [page.key, kind, w, h, paper.map((v) => v.toFixed(3)).join(','), this.moving()].join('|');
+		const palette = this.palette(), paperStyle = this.paperStyle(), todPref = this.todPref(), weatherPref = this.weatherPref(), bleed = this.bleed(), intensity = this.intensity();
+		const todKey = todPref === 'auto' ? clockTimeOfDay() : todPref;
+		const key = [page.key, kind, w, h, paper.map((v) => v.toFixed(3)).join(','), this.moving(), palette, paperStyle, todKey, weatherPref, bleed, intensity].join('|');
 		let strip = this.strips.get(sk);
 		if (strip && strip.wrap === wrap && strip.key === key && strip.view.isConnected) return;
 
@@ -2746,11 +3441,11 @@ class Plugin extends AppPlugin {
 		}
 		strip.forcePaint = false;
 		try {
-			const scene = buildScene(page, foot ? this.kinds[record.guid] || null : kind || null);
+			const scene = buildScene(page, foot ? this.kinds[record.guid] || null : kind || null, { todPref, weatherPref, palette });
 			const layers = foot ? paintFooter(scene, w, h, dark, paper, +kind) : paintHeader(scene, w, h, dark, paper);
 			const airFrom = mode === 'instant' ? strip.stage.state?.airFrom : undefined;      // a resize does not fade the air in again
 			strip.stage.show(layers, {
-				mode, dark, paper, loose: scene.loose, age: clamp(scene.years / 6, 0, 1) * 0.65, wind: scene.windSpeed, airFrom,
+				mode, dark, paper, paperStyle, bleed, intensity, loose: scene.loose, age: clamp(scene.years / 6, 0, 1) * 0.65, wind: scene.windSpeed, airFrom,
 				worldH: foot ? FOOT_H : HEAD_H, footer: foot, air: foot ? null : scene.air, sunX: scene.sun.x,
 			});
 		} catch (e) {

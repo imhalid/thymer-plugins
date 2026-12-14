@@ -204,6 +204,54 @@ html:not([data-device=mobile]) .cmdpal--inline:has(.datepicker-calendar.cp-on) {
 	white-space: nowrap;
 }
 
+/* Journal entry dot at the bottom of a day tile */
+.datepicker-calendar.cp-on .datepicker-days .day[data-cp-journal="1"] .day-inner {
+	position: relative;
+}
+.datepicker-calendar.cp-on .datepicker-days .day[data-cp-journal="1"] .day-inner::after {
+	content: '';
+	position: absolute;
+	left: 50%;
+	bottom: 2px;
+	width: 3.5px;
+	height: 3.5px;
+	border-radius: 50%;
+	transform: translateX(-50%);
+	background: var(--cp-accent);
+	opacity: 0.85;
+}
+.datepicker-calendar.cp-on .datepicker-days .day.selected[data-cp-journal="1"] .day-inner::after {
+	background: #fff;
+}
+
+/* Compact footer bar: quick jumps (-1d / +1d) + streak & monthly active count (hidden in fixed-height compact popup) */
+.cp-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid color-mix(in srgb, var(--text-default) 8%, transparent);
+	font-size: var(--text-size-xsmall);
+	color: var(--text-muted);
+}
+.datepicker-compact .cp-foot { display: none; }
+.cp-jumps { display: flex; gap: 4px; }
+.cp-jump {
+	padding: 1px 6px;
+	border: 1px solid color-mix(in srgb, var(--text-default) 12%, transparent);
+	border-radius: 6px;
+	background: var(--cp-tile);
+	color: var(--text-default);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color .15s ease;
+}
+.cp-jump:hover { background: var(--cp-tile-hover); }
+.cp-stats { font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0.85; }
+
 @media (prefers-reduced-motion: reduce) {
 	.cp-today,
 	.datepicker-calendar.cp-on .datepicker-days .day .day-inner {

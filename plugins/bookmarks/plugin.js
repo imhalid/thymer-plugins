@@ -22,10 +22,85 @@
  */
 
 const VIEW = 'Bookmarks';
-const FIELD = { url: 'URL', description: 'Description', category: 'Category' };
+const FIELD = { url: 'URL', description: 'Description', category: 'Category', title: 'Title' };
 const ENUM = ['red', 'orange', 'green', 'cyan', 'blue', 'purple', 'pink', 'fuchsia', 'rose', 'stone', 'teal', 'sky', 'indigo', 'zinc', 'yellow'];
 const OTHER = { id: '', label: 'Other', icon: 'ti-bookmark', color: '13' };   // records without a category
 const READ_MS = 8000;   // reading a pasted link gives up after this long
+const JEV_MS = 10000;
+const MICROLINK_URL = 'https://api.microlink.io/?url=';
+
+// ---- TypeSafe Jev classifier (questions, criteria, thresholds in one place) -----------------------------------------
+const JEV = {
+	endpoint: 'http://127.0.0.1:13109/v1/systemone',
+	model: 'jev-latest',
+	storageKey: 'bm:jev-api-key',
+	endpointKey: 'bm:jev-endpoint',
+	thresholds: { fitYes: 0.7, fitNo: 0.3 },
+	categoryCriteria: {
+		components: 'Reusable UI component libraries, design systems, widget kits, or React/CSS/HTML interface building blocks (not standalone generators or pure visual shaders).',
+		effects: 'Visual effects, animations, WebGL/GLSL shaders, motion libraries, particle demos, or interactive graphics techniques.',
+		generators: 'Interactive web apps that generate design or code artifacts such as gradients, color palettes, SVG waves, patterns, meshes, or CSS snippets.',
+		assets: 'Downloadable creative assets such as stock photos, icon packs, SVGs, illustrations, 3D models, textures, or audio files (not typography or fonts).',
+		fonts: 'Type foundries, font libraries, variable fonts, font pairing tools, or typography showcases.',
+		inspiration: 'Design galleries, curated website showcases, portfolios, moodboards, or UI/UX pattern directories for visual inspiration.',
+		tools: 'General-purpose web utilities, productivity apps, whiteboards, converters, optimizers, or workflow tools (not code-only developer libraries or single-purpose visual generators).',
+		dev: 'Software engineering libraries, APIs, frameworks, documentation, package registries, Git repositories, or programming resources (not AI-specific model platforms).',
+		ai: 'Artificial intelligence models, LLM platforms, AI agents, inference APIs, prompt or evaluation tools, or machine learning research hubs.',
+		books: 'Books, reading lists, e-book libraries, publishers, bookshops, or technical and non-fiction book catalogs.',
+		fun: 'Games, creative web toys, interactive curiosities, comics, music, entertainment, or playful experiments.',
+	},
+	buildPayload({ url, title, description }, cats, model = 'jev-latest') {
+		const active = cats.filter((c) => c.id);
+		const labels = active.map((c) => c.label);
+		const choiceCriteria = {};
+		for (const c of active) {
+			choiceCriteria[c.label] = JEV.categoryCriteria[c.id.toLowerCase()]
+				|| JEV.categoryCriteria[c.label.toLowerCase()]
+				|| `Websites primarily about ${c.label}.`;
+		}
+		const bookmark = { url, domain: hostOf(url) };
+		if (title && title.trim()) bookmark.title = title.trim().slice(0, 240);
+		if (description && description.trim()) bookmark.description = description.trim().slice(0, 500);
+		return {
+			model,
+			state: { bookmark },
+			questions: {
+				fits_listed_category: {
+					type: 'noul',
+					instructions: 'Does the website in `bookmark` clearly fit one of the user\'s listed bookmark categories?',
+					criteria: {
+						true: `The website clearly belongs in one of these categories: ${labels.join(', ')}.`,
+						false: 'The website is about an unrelated topic outside all listed categories (for example news, recipes, personal blog, travel booking, or government), or there is not enough information to tell what it is.',
+					},
+				},
+				category: {
+					type: 'choice',
+					instructions: 'Which category best describes what the website in `bookmark` primarily is?',
+					criteria: choiceCriteria,
+				},
+			},
+		};
+	},
+	decide(answers, cats) {
+		const fits = typeof answers?.fits_listed_category?.noul === 'number' ? answers.fits_listed_category.noul : null;
+		const pick = answers?.category?.choice;
+		const probs = answers?.category?.probabilities || {};
+		const topProb = typeof probs[pick] === 'number' ? probs[pick] : null;
+		const matched = pick ? cats.find((c) => c.id && (c.label.toLowerCase() === String(pick).toLowerCase() || c.id.toLowerCase() === String(pick).toLowerCase())) : null;
+		const pct = (v) => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '');
+
+		if (fits !== null && fits < JEV.thresholds.fitNo) {
+			return { categoryId: '', label: OTHER.label, source: 'jev', fits, topProb, sure: true, badge: `Jev ${pct(1 - fits)}` };
+		}
+		if (matched && (fits === null || fits >= JEV.thresholds.fitYes)) {
+			return { categoryId: matched.id, label: matched.label, source: 'jev', fits, topProb, sure: true, badge: `Jev ${pct(topProb ?? fits)}` };
+		}
+		if (matched) {
+			return { categoryId: matched.id, label: matched.label, source: 'jev', fits, topProb, sure: false, badge: `Jev ~${pct(topProb ?? fits)}` };
+		}
+		return null;
+	},
+};
 
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const normalizeUrl = (s) => {
@@ -34,6 +109,35 @@ const normalizeUrl = (s) => {
 	if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
 	try { const u = new URL(s); return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : null; } catch { return null; }
 };
+const faviconSources = (host) => host ? [
+	`https://${host}/favicon.ico`,
+	`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`,
+	`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`,
+] : [];
+
+/** Domain + keyword heuristics to suggest a matching active category id when adding a link. */
+const CAT_RULES = [
+	['ai', /openai|anthropic|claude\.ai|chatgpt|huggingface|replicate|midjourney|perplexity|mistral|deepseek|gemini|ollama|langchain|\bllm\b|\bai\b/i],
+	['fonts', /fonts\.google|fontshare|fontsource|typewolf|dafont|myfonts|pangrampangram|velvetyne|atipo|fontspring|typography|typeface|\bfonts?\b/i],
+	['components', /shadcn|radix-ui|headlessui|aceternity|magicui|reactbits|daisyui|mantine|chakra-ui|mui\.com|ariakit|ark-ui|tailwindui|uiverse|component/i],
+	['effects', /shadertoy|threejs|glsl|webgl|gsap|framer\.com\/motion|motion\.dev|rive\.app|spline\.design|lottie|codepen|codrops|shader|animation/i],
+	['generators', /generator|haikei|meshgradient|coolors|realtimecolors|svgwaves|neumorphism|glassmorphism|cssgradient|blobmaker|palette|qr-?code/i],
+	['assets', /unsplash|pexels|lucide|tabler\.io|heroicons|phosphoricons|iconify|svgrepo|undraw|storyset|iconscout|freepik|polyhaven|textures|icons?/i],
+	['inspiration', /dribbble|behance|awwwards|mobbin|godly\.website|siteinspire|land-book|minimal\.gallery|layers\.to|pinterest|cosmos\.so|are\.na|curated|showcase/i],
+	['dev', /github\.com|gitlab|npmjs|crates\.io|pypi|stackoverflow|developer\.mozilla|mdn|vercel|netlify|cloudflare|docker|rust-lang|python\.org|typescriptlang|dev\.to|docs\./i],
+	['books', /goodreads|openlibrary|gutenberg|amazon\.[^/]+\/.*book|oreilly|manning|pragprog|annas-archive|libgen|bookshop|kitap|ebook/i],
+	['tools', /excalidraw|figma|linear|notion|raycast|obsproject|regex101|caniuse|transform\.tools|squoosh|tinypng|ray\.so|carbon\.now|tldraw|calculator|converter/i],
+	['fun', /neal\.fun|itch\.io|steampowered|xkcd|youtube|youtu\.be|spotify|twitch|reddit|hackernews|news\.ycombinator|game|music|radio/i],
+];
+function suggestCategory(url, title, desc, cats) {
+	const text = `${hostOf(url)} ${url || ''} ${title || ''} ${desc || ''}`;
+	for (const [id, re] of CAT_RULES) {
+		if (!re.test(text)) continue;
+		const hit = cats.find((c) => c.id && (c.id.toLowerCase() === id || c.label.toLowerCase() === id));
+		if (hit) return hit.id;
+	}
+	return null;
+}
 const colorVars = (color) => {
 	const name = ENUM[Number(color)] || 'zinc';
 	return `--bm-fg: var(--enum-${name}-fg); --bm-bg: var(--enum-${name}-bg); --bm-border: var(--enum-${name}-border);`;
@@ -129,17 +233,232 @@ class Plugin extends CollectionPlugin {
 	onLoad() {
 		this.covers = new Map();   // blob guid -> Promise of an object URL
 		this.tones = new Map();    // cover URL -> its tone (or null), once its image has loaded
-		this.noFavicon = new Set();   // hosts whose /favicon.ico did not load
+		this.favCache = new Map(); // host -> working favicon URL (or null when all sources failed)
 		this.category = '';        // the chosen chip, kept while switching to another view and back
 		this.lastRecords = [];     // what the view showed last, drawn at once when it opens again
 		this.views.register(VIEW, (ctx) => this.createView(ctx));
-		this.dialog = null;        // the open Add bookmark dialog
-		this.ui.addCommandPaletteCommand({ label: 'Bookmarks: add bookmark', icon: 'ti-bookmark', onSelected: () => this.openAddDialog(this.category) });
+		this.dialog = null;        // the open Add / Edit / Confirm / Key dialog
+		this.cmds = [
+			this.ui.addCommandPaletteCommand({ label: 'Bookmarks: add bookmark', icon: 'ti-bookmark', onSelected: () => this.openBookmarkDialog({ mode: 'add', category: this.category }) }),
+			this.ui.addCommandPaletteCommand({ label: 'Bookmarks: set Jev API key', icon: 'ti-key', onSelected: () => this.openJevKeyDialog() }),
+			this.ui.addCommandPaletteCommand({ label: 'Bookmarks: auto-categorize uncategorized (Jev)', icon: 'ti-sparkles', onSelected: () => this.autoCategorizeUncategorized() }),
+		];
 	}
 
 	onUnload() {
+		for (const c of this.cmds || []) c?.remove?.();
 		this.dialog?.close(true);
 		for (const p of this.covers.values()) p.then((u) => u && URL.revokeObjectURL(u));
+	}
+
+	jevApiKey() {
+		try {
+			const local = (localStorage.getItem(JEV.storageKey) || '').trim();
+			if (local) return local;
+		} catch { /* private window */ }
+		const cfg = this.getConfiguration()?.custom?.jevApiKey;
+		return typeof cfg === 'string' ? cfg.trim() : '';
+	}
+
+	setJevApiKey(key) {
+		const clean = (key || '').trim();
+		try {
+			if (clean) localStorage.setItem(JEV.storageKey, clean);
+			else localStorage.removeItem(JEV.storageKey);
+		} catch { /* ignore */ }
+	}
+
+	jevEndpoint() {
+		try {
+			const local = (localStorage.getItem(JEV.endpointKey) || '').trim();
+			if (local) return local;
+		} catch { /* private window */ }
+		const cfg = this.getConfiguration()?.custom?.jevEndpoint;
+		return (typeof cfg === 'string' && cfg.trim()) || JEV.endpoint;
+	}
+
+	/** Calls TypeSafe Jev (Choice + companion Noul) via local CORS proxy and maps probabilities in code. */
+	async classifyWithJev({ url, title, description }, cats) {
+		const apiKey = this.jevApiKey();
+		if (!apiKey) return { skipped: true };
+		const custom = this.getConfiguration()?.custom || {};
+		const endpoint = this.jevEndpoint();
+		const model = (typeof custom.jevModel === 'string' && custom.jevModel.trim()) || JEV.model;
+		const payload = JEV.buildPayload({ url, title, description }, cats, model);
+		if (!Object.keys(payload.questions.category.criteria).length) return { skipped: true };
+		try {
+			const res = await fetch(endpoint, {
+				method: 'POST',
+				headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: AbortSignal.timeout(JEV_MS),
+			});
+			if (!res.ok) {
+				let detail = '';
+				try { const j = await res.json(); detail = typeof j?.detail === 'string' ? j.detail : JSON.stringify(j?.detail || ''); } catch { /* ignore */ }
+				const msg = res.status === 401 || res.status === 403
+					? `Jev API key rejected (${res.status})`
+					: res.status === 429
+						? 'Jev rate limit reached (429)'
+						: `Jev error (${res.status})`;
+				console.warn('Bookmarks Jev:', msg, detail, payload);
+				return { error: msg, status: res.status };
+			}
+			const data = await res.json();
+			const decision = JEV.decide(data?.answers, cats);
+			if (!decision) return { error: 'Jev returned an unexpected answer' };
+			return { ...decision, model: data?.model || model };
+		} catch (e) {
+			console.warn('Bookmarks Jev request failed:', e, payload);
+			return { error: 'Jev proxy not running (run: python3 plugins/bookmarks/jev_proxy.py)' };
+		}
+	}
+
+	/** Small dialog to store or clear the TypeSafe Jev API key in localStorage on this device. */
+	openJevKeyDialog(onDone = null) {
+		const prevDialog = this.dialog;
+		if (prevDialog) prevDialog.close(true);
+		const opener = document.activeElement;
+		const current = this.jevApiKey();
+		const overlay = document.createElement('div');
+		overlay.className = 'bm-overlay';
+		overlay.innerHTML = `<form class="bm-dialog bm-key-dlg" role="dialog" aria-modal="true" aria-labelledby="bm-key-title" novalidate>` +
+			`<div class="bm-dlg-top-btns"><button type="button" class="bm-dlg-x" title="Close" aria-label="Close"><i class="ti ti-x"></i></button></div>` +
+			`<h2 id="bm-key-title">TypeSafe Jev API Key</h2>` +
+			`<p class="bm-dlg-sub">Used to classify bookmarks into your categories with calibrated probabilities. Saved only in this device's browser storage.</p>` +
+			`<div class="bm-dlg-label">API Key</div>` +
+			`<div class="bm-dlg-url"><span class="bm-dlg-lead"><i class="ti ti-key"></i></span>` +
+			`<input class="bm-in-key" type="password" placeholder="Paste your TypeSafe API key" spellcheck="false" autocomplete="off" value="${this.ui.htmlEscape(current)}"></div>` +
+			`<div class="bm-dlg-foot">` +
+			(current ? `<button type="button" class="bm-dlg-cancel bm-key-clear">Clear key</button>` : '') +
+			`<button type="button" class="bm-dlg-cancel bm-key-cancel">Cancel</button>` +
+			`<button type="submit" class="bm-dlg-go">Save key</button></div></form>`;
+
+		const input = overlay.querySelector('.bm-in-key');
+		const close = (now) => {
+			if (this.dialog?.overlay !== overlay) return;
+			this.dialog = null;
+			document.removeEventListener('keydown', onKey, true);
+			if (now) overlay.remove();
+			else { overlay.classList.add('out'); setTimeout(() => overlay.remove(), 140); }
+			if (opener?.isConnected && opener.focus) opener.focus();
+		};
+		const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+		overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+		for (const type of ['keydown', 'keyup', 'keypress']) overlay.addEventListener(type, (e) => e.stopPropagation());
+		overlay.querySelector('.bm-dlg-x').addEventListener('click', () => close());
+		overlay.querySelector('.bm-key-cancel').addEventListener('click', () => close());
+		overlay.querySelector('.bm-key-clear')?.addEventListener('click', () => {
+			this.setJevApiKey('');
+			this.ui.addToaster({ title: 'Jev API key cleared', dismissible: true, autoDestroyTime: 2000 });
+			close();
+			onDone?.(false);
+		});
+		overlay.querySelector('form').addEventListener('submit', (e) => {
+			e.preventDefault();
+			const val = input.value.trim();
+			this.setJevApiKey(val);
+			this.ui.addToaster({ title: val ? 'Jev API key saved' : 'Jev API key cleared', dismissible: true, autoDestroyTime: 2200 });
+			close();
+			onDone?.(!!val);
+		});
+
+		const css = getComputedStyle(document.body);
+		const surface = css.getPropertyValue('--panel-bg-color').trim() || (css.backgroundColor !== 'rgba(0, 0, 0, 0)' ? css.backgroundColor : '');
+		if (surface) overlay.style.setProperty('--bm-surface', surface);
+		document.addEventListener('keydown', onKey, true);
+		document.body.appendChild(overlay);
+		this.dialog = { overlay, focus: () => input.focus(), close };
+		input.focus();
+	}
+
+	/** Classifies all bookmarks currently without a category (Other) using Jev. */
+	async autoCategorizeUncategorized() {
+		if (!this.jevApiKey()) {
+			this.ui.addToaster({ title: 'Set your Jev API key first', message: 'Opening API key dialog…', dismissible: true, autoDestroyTime: 2500 });
+			this.openJevKeyDialog();
+			return;
+		}
+		const cats = this.categories();
+		const records = await this.collection.getAllRecords();
+		const uncat = records.filter((r) => !r.prop(FIELD.category)?.choice() && normalizeUrl(r.text(FIELD.url)));
+		if (!uncat.length) {
+			this.ui.addToaster({ title: 'All bookmarks are categorized', dismissible: true, autoDestroyTime: 2200 });
+			return;
+		}
+		this.ui.addToaster({ title: `Classifying ${uncat.length} bookmark${uncat.length > 1 ? 's' : ''} with Jev…`, dismissible: true, autoDestroyTime: 2500 });
+		let moved = 0, errors = 0;
+		for (const rec of uncat) {
+			const url = normalizeUrl(rec.text(FIELD.url));
+			let title = rec.getName() || '';
+			let description = rec.text(FIELD.description) || '';
+			if (!description && titleSaysHost(title, hostOf(url))) {
+				const meta = await this.readPage(url);
+				if (meta.title) title = meta.title;
+				if (meta.description) description = meta.description;
+			}
+			const res = await this.classifyWithJev({ url, title, description }, cats);
+			if (res.error) {
+				errors++;
+				if (res.status === 401 || res.status === 403) {
+					this.ui.addToaster({ title: res.error, dismissible: true, autoDestroyTime: 4000 });
+					return;
+				}
+				continue;
+			}
+			if (res.sure && res.categoryId) {
+				if (this.applyCategory(rec, res.label)) moved++;
+			}
+		}
+		this.ui.addToaster({
+			title: `Jev categorized ${moved} of ${uncat.length}`,
+			message: errors ? `${errors} failed — check console` : (moved < uncat.length ? 'Remaining stayed in Other' : undefined),
+			dismissible: true,
+			autoDestroyTime: 3500,
+		});
+	}
+
+	/** Loads a site's favicon with automatic fallbacks (/favicon.ico -> Google S2 -> DuckDuckGo -> monogram). */
+	bindFavicon(img, host, onLoad) {
+		const wrap = img.parentElement;
+		if (!host) { wrap?.classList.add('none'); img.remove(); return; }
+		if (this.favCache.has(host)) {
+			const cached = this.favCache.get(host);
+			if (!cached) { wrap?.classList.add('none'); img.remove(); return; }
+			img.onload = () => onLoad?.();
+			img.src = cached;
+			return;
+		}
+		const list = faviconSources(host);
+		let idx = 0;
+		const tryNext = () => {
+			if (idx >= list.length) {
+				this.favCache.set(host, null);
+				wrap?.classList.add('none');
+				return;
+			}
+			const src = list[idx++];
+			img.onload = () => {
+				if (img.naturalWidth < 2 && idx < list.length) { tryNext(); return; }
+				this.favCache.set(host, src);
+				onLoad?.();
+			};
+			img.onerror = tryNext;
+			img.src = src;
+		};
+		tryNext();
+	}
+
+	/** Assigns a record's Category choice (or clears it to Other when label is empty). */
+	applyCategory(record, categoryLabel) {
+		const prop = record.prop(FIELD.category);
+		if (!prop) return !categoryLabel;
+		if (!categoryLabel) {
+			try { prop.set(null); } catch { /* fallback */ }
+			if (prop.choice()) { try { prop.removeValueAt(0); } catch { /* ignore */ } }
+			return true;
+		}
+		return !!prop.setChoice(categoryLabel);
 	}
 
 	/** The categories in the order the Category field lists them, then Other. */
@@ -167,10 +486,11 @@ class Plugin extends CollectionPlugin {
 			};
 		};
 
-		const renderChips = (cats) => {
+		const renderChips = (cats, showAllForDrag = false) => {
 			const count = (id) => state.records.filter((r) => r.category === id).length;
-			chips.innerHTML = `<button class="bm-chip${state.category ? '' : ' on'}" data-cat="">All <span>${state.records.length}</span></button>` +
-				cats.filter((c) => count(c.id)).map((c) => `<button class="bm-chip${state.category === c.id ? ' on' : ''}" data-cat="${esc(c.id)}" style="${colorVars(c.color)}">` +
+			const visibleCats = showAllForDrag ? cats : cats.filter((c) => count(c.id));
+			chips.innerHTML = `<button class="bm-chip${state.category ? '' : ' on'}" data-cat="" data-all="1">All <span>${state.records.length}</span></button>` +
+				visibleCats.map((c) => `<button class="bm-chip${state.category === c.id ? ' on' : ''}${!count(c.id) ? ' empty-drop' : ''}" data-cat="${esc(c.id)}" style="${colorVars(c.color)}">` +
 					`<i class="ti ${esc(c.icon)}"></i>${esc(c.label)} <span>${count(c.id)}</span></button>`).join('');
 		};
 
@@ -186,18 +506,22 @@ class Plugin extends CollectionPlugin {
 			el.className = 'bm-card';
 			el.href = r.url || '#';
 			el.dataset.guid = r.guid;
+			el.draggable = true;
 			el.style.cssText = colorVars(cat.color);
 			const letter = esc((r.name.match(/[\p{L}\p{N}]/u) || [''])[0]);
-			el.innerHTML = `<div class="bm-cover"><button class="bm-del" title="Delete bookmark"><i class="ti ti-trash"></i></button>` +
-				`<button class="bm-page" title="Open page"><i class="ti ti-file-text"></i></button></div>` +
+			el.innerHTML = `<div class="bm-cover"><div class="bm-actions">` +
+				`<button class="bm-act bm-copy" title="Copy link" type="button"><i class="ti ti-copy"></i></button>` +
+				`<button class="bm-act bm-edit" title="Edit bookmark" type="button"><i class="ti ti-pencil"></i></button>` +
+				`<button class="bm-act bm-del" title="Delete bookmark" type="button"><i class="ti ti-trash"></i></button>` +
+				`<button class="bm-act bm-page" title="Open page" type="button"><i class="ti ti-file-text"></i></button>` +
+				`</div></div>` +
 				`<div class="bm-text"><div class="bm-head"><span class="bm-fav${r.host ? '' : ' none'}">` +
-				(r.host ? `<img alt="" src="https://${esc(r.host)}/favicon.ico">` : '') + `<b>${letter}</b></span>` +
+				(r.host ? `<img alt="">` : '') + `<b>${letter}</b></span>` +
 				`<span class="bm-title">${esc(r.name)}</span></div>` +
 				(titleSaysHost(r.name, r.host) ? '' : `<div class="bm-host">${esc(r.host)}</div>`) +
 				`<div class="bm-desc">${esc(r.description)}</div></div>`;
 			const fav = el.querySelector('.bm-fav img');
-			if (fav && this.noFavicon.has(r.host)) { fav.parentElement.classList.add('none'); fav.remove(); }
-			else if (fav) fav.onerror = () => { this.noFavicon.add(r.host); fav.parentElement.classList.add('none'); };
+			if (fav) this.bindFavicon(fav, r.host);
 
 			const fv = r.record.getBanner();
 			if (!(fv && (fv.guid || fv.imgUrl))) dither(el, r);
@@ -231,7 +555,7 @@ class Plugin extends CollectionPlugin {
 
 		const renderGroups = () => {
 			const cats = this.categories();
-			renderChips(cats);
+			renderChips(cats, false);
 			const shown = state.records.filter(matches);
 			groups.replaceChildren();
 			if (!shown.length) {
@@ -243,6 +567,7 @@ class Plugin extends CollectionPlugin {
 				if (!inCat.length) continue;
 				const section = document.createElement('section');
 				section.className = 'bm-group';
+				section.dataset.cat = cat.id;
 				section.style.cssText = colorVars(cat.color);
 				section.innerHTML = `<h3><i class="ti ${esc(cat.icon)}"></i>${esc(cat.label)}<span>${inCat.length}</span></h3><div class="bm-grid"></div>`;
 				const grid = section.querySelector('.bm-grid');
@@ -253,6 +578,51 @@ class Plugin extends CollectionPlugin {
 					paintDither(canvas, r.host || r.name);
 				}
 			}
+		};
+
+		const moveCategory = (guid, targetCatId) => {
+			const r = state.records.find((x) => x.guid === guid);
+			if (!r || r.category === targetCatId) return;
+			const cat = this.categories().find((c) => c.id === targetCatId) || OTHER;
+			const ok = this.applyCategory(r.record, cat.id ? cat.label : '');
+			if (!ok) {
+				this.ui.addToaster({ title: 'Could not move bookmark', dismissible: true, autoDestroyTime: 3000 });
+				return;
+			}
+			r.category = cat.id;
+			if (state.category && !state.records.some((x) => x.category === state.category)) state.category = this.category = '';
+			renderGroups();
+			this.ui.addToaster({ title: `Moved to ${cat.label}`, message: r.name, dismissible: true, autoDestroyTime: 2000 });
+		};
+
+		const copyLink = async (btn, guid) => {
+			const r = state.records.find((x) => x.guid === guid);
+			if (!r?.url) {
+				this.ui.addToaster({ title: 'No URL on this bookmark', dismissible: true, autoDestroyTime: 2000 });
+				return;
+			}
+			try {
+				await navigator.clipboard.writeText(r.url);
+				const ic = btn.querySelector('.ti');
+				if (ic) { ic.className = 'ti ti-check'; setTimeout(() => { ic.className = 'ti ti-copy'; }, 1200); }
+				this.ui.addToaster({ title: 'Link copied', message: r.host || r.url, dismissible: true, autoDestroyTime: 1800 });
+			} catch {
+				this.ui.addToaster({ title: 'Could not copy link', dismissible: true, autoDestroyTime: 2500 });
+			}
+		};
+
+		const editCard = (guid) => {
+			const r = state.records.find((x) => x.guid === guid);
+			if (!r) return;
+			this.openBookmarkDialog({
+				mode: 'edit',
+				item: r,
+				onSaved: (updated) => {
+					Object.assign(r, updated);
+					if (state.category && !state.records.some((x) => x.category === state.category)) state.category = this.category = '';
+					renderGroups();
+				},
+			});
 		};
 
 		// the cards are drawn again only when a record has changed (the first onRefresh brings what onLoad drew)
@@ -295,7 +665,7 @@ class Plugin extends CollectionPlugin {
 					`</div><div class="bm-groups"></div>`;
 				chips = root.querySelector('.bm-chips');
 				groups = root.querySelector('.bm-groups');
-				root.querySelector('.bm-add').addEventListener('click', () => this.openAddDialog(state.category));
+				root.querySelector('.bm-add').addEventListener('click', () => this.openBookmarkDialog({ mode: 'add', category: state.category }));
 				chips.addEventListener('click', (e) => {
 					const chip = e.target.closest('.bm-chip');
 					if (!chip) return;
@@ -306,10 +676,62 @@ class Plugin extends CollectionPlugin {
 					const el = e.target.closest('.bm-card');
 					if (!el) return;
 					e.preventDefault();
-					if (e.target.closest('.bm-page')) ctx.openRecordInOtherPanel(el.dataset.guid);
+					const copyBtn = e.target.closest('.bm-copy');
+					if (copyBtn) copyLink(copyBtn, el.dataset.guid);
+					else if (e.target.closest('.bm-edit')) editCard(el.dataset.guid);
+					else if (e.target.closest('.bm-page')) ctx.openRecordInOtherPanel(el.dataset.guid);
 					else if (e.target.closest('.bm-del')) remove(el.dataset.guid);
 					else openCard(el, e);
 				});
+
+				// Drag-and-drop cards onto any category chip or category section to recategorize
+				let draggingGuid = null;
+				const clearDropOver = () => root.querySelectorAll('.drop-over').forEach((n) => n.classList.remove('drop-over'));
+				groups.addEventListener('dragstart', (e) => {
+					const el = e.target.closest('.bm-card');
+					if (!el) return;
+					draggingGuid = el.dataset.guid;
+					e.dataTransfer.effectAllowed = 'move';
+					e.dataTransfer.setData('text/plain', draggingGuid);
+					el.classList.add('bm-dragging');
+					root.classList.add('bm-drag-active');
+					renderChips(this.categories(), true);
+				});
+				groups.addEventListener('dragend', () => {
+					draggingGuid = null;
+					root.querySelectorAll('.bm-dragging').forEach((n) => n.classList.remove('bm-dragging'));
+					root.classList.remove('bm-drag-active');
+					clearDropOver();
+					renderChips(this.categories(), false);
+				});
+				const bindDropZone = (container, selector) => {
+					container.addEventListener('dragover', (e) => {
+						if (!draggingGuid) return;
+						const target = e.target.closest(selector);
+						if (!target || target.dataset.all === '1') return;
+						e.preventDefault();
+						e.dataTransfer.dropEffect = 'move';
+						clearDropOver();
+						target.classList.add('drop-over');
+					});
+					container.addEventListener('dragleave', (e) => {
+						const target = e.target.closest(selector);
+						if (target && !target.contains(e.relatedTarget)) target.classList.remove('drop-over');
+					});
+					container.addEventListener('drop', (e) => {
+						if (!draggingGuid) return;
+						const target = e.target.closest(selector);
+						if (!target || target.dataset.all === '1') return;
+						e.preventDefault();
+						const guid = draggingGuid;
+						draggingGuid = null;
+						root.classList.remove('bm-drag-active');
+						clearDropOver();
+						moveCategory(guid, target.dataset.cat ?? '');
+					});
+				};
+				bindDropZone(chips, '.bm-chip');
+				bindDropZone(groups, '.bm-group');
 				// draw at once, not a frame later in the first onRefresh: what the view holds, or else what it showed last time
 				const records = ctx.getAllRecords();
 				if (records.length || this.lastRecords.length) show(records.length ? records : this.lastRecords);
@@ -344,110 +766,225 @@ class Plugin extends CollectionPlugin {
 		return (await this.collection.getAllRecords()).find((r) => normalizeUrl(r.text(FIELD.url)) === url) || null;
 	}
 
-	/** Save a link as a record, filled from the page when the page lets itself be read. */
-	async addBookmark(url, categoryLabel) {
+	/** Save a link as a record, using prefetched/edited metadata when provided. */
+	async addBookmark(url, categoryLabel, override = null) {
 		const existing = await this.findSaved(url);
 		if (existing) {
 			this.ui.addToaster({ title: 'Already saved', message: existing.getName(), dismissible: true, autoDestroyTime: 3000 });
 			return existing;
 		}
-		const meta = await this.readPage(url);
-		const guid = this.collection.createRecord(meta.title || hostOf(url));
+		const meta = override?.fetched ? override : { ...(await this.readPage(url)), ...(override || {}) };
+		const title = (override?.title || '').trim() || meta.title || hostOf(url);
+		const description = (override?.description ?? meta.description ?? '').trim();
+		const guid = this.collection.createRecord(title);
 		const record = guid && await this.waitForRecord(guid);
 		if (!record) { this.ui.addToaster({ title: 'Could not save the link', dismissible: true, autoDestroyTime: 4000 }); return null; }
 		record.prop(FIELD.url)?.set(url);
-		if (meta.description) record.prop(FIELD.description)?.set(meta.description);
-		const filed = !categoryLabel || record.prop(FIELD.category)?.setChoice(categoryLabel);   // false: no choice has that label
+		if (description) record.prop(FIELD.description)?.set(description);
+		const filed = this.applyCategory(record, categoryLabel);
 		if (meta.image) await this.setCover(record, meta.image);
 		this.ui.addToaster(filed
-			? { title: 'Bookmark saved', message: record.getName(), dismissible: true, autoDestroyTime: 2500 }
+			? { title: 'Bookmark saved', message: title, dismissible: true, autoDestroyTime: 2500 }
 			: { title: 'Bookmark saved without a category', message: `No category is called “${categoryLabel}”`, dismissible: true, autoDestroyTime: 5000 });
 		return record;
 	}
 
+	/** Backwards-compatible entry point. */
+	openAddDialog(category = '') { this.openBookmarkDialog({ mode: 'add', category }); }
+
 	/**
-	 * The dialog that adds a bookmark: the link, then what it is. `category` (an id) is the tile chosen beforehand; with
-	 * none, nothing is chosen until the user does (Other is a tile too), so Add asks for it instead of filing under Other.
+	 * Unified Add / Edit bookmark dialog: link with live CORS-resilient metadata fetch & thumbnail preview,
+	 * editable title & description, and category tiles with automatic category suggestion.
 	 */
-	openAddDialog(category = '') {
+	openBookmarkDialog({ mode = 'add', category = '', item = null, onSaved = null } = {}) {
 		if (this.dialog) { this.dialog.focus(); return; }
+		const isEdit = mode === 'edit' && !!item;
 		const esc = (s) => this.ui.htmlEscape(s || '');
 		const cats = this.categories();
-		let chosen = cats.some((c) => c.id && c.id === category) ? category : null;   // null: not chosen yet, '' is Other
-		let busy = false, shownHost = '';
+		let chosen = isEdit
+			? (cats.some((c) => c.id === item.category) ? item.category : '')
+			: (cats.some((c) => c.id && c.id === category) ? category : null);
+		let userPickedCat = isEdit || chosen !== null;
+		let suggestedCat = null;
+		let suggestedBadge = 'Auto';
+		let busy = false, fetching = false, shownHost = '', fetchSeq = 0, fetchTimer = 0;
+		let fetchedMeta = null;   // { url, title, description, image }
+		let titleDirty = isEdit, descDirty = isEdit;
 		const opener = document.activeElement;
+		const hasJev = !!this.jevApiKey();
 
 		const overlay = document.createElement('div');
 		overlay.className = 'bm-overlay';
 		overlay.innerHTML = `<form class="bm-dialog" role="dialog" aria-modal="true" aria-labelledby="bm-dlg-title" novalidate>` +
-			`<button type="button" class="bm-dlg-x" title="Close" aria-label="Close"><i class="ti ti-x"></i></button>` +
-			`<h2 id="bm-dlg-title">Add bookmark</h2>` +
-			`<p class="bm-dlg-sub">Paste a link and say what it is. Its title, description and cover are read from the page.</p>` +
+			`<div class="bm-dlg-top-btns">` +
+			`<button type="button" class="bm-dlg-key${hasJev ? ' active' : ''}" title="${hasJev ? 'Jev API key configured (click to change)' : 'Set TypeSafe Jev API key'}" aria-label="Jev API key"><i class="ti ti-key"></i></button>` +
+			`<button type="button" class="bm-dlg-x" title="Close" aria-label="Close"><i class="ti ti-x"></i></button></div>` +
+			`<h2 id="bm-dlg-title">${isEdit ? 'Edit bookmark' : 'Add bookmark'}</h2>` +
+			`<p class="bm-dlg-sub">${isEdit ? 'Update details, refresh metadata, or classify with Jev.' : 'Paste a link — title, description, cover and category are filled automatically.'}</p>` +
 			`<div class="bm-dlg-label">Link</div>` +
 			`<div class="bm-dlg-url"><span class="bm-dlg-lead"><i class="ti ti-link"></i><img alt=""></span>` +
-			`<input type="text" inputmode="url" placeholder="Paste a link, like example.com" spellcheck="false" autocomplete="off" aria-label="Link"></div>` +
-			`<div class="bm-dlg-label">What is it?</div>` +
+			`<input class="bm-in-url" type="text" inputmode="url" placeholder="Paste a link, like example.com" spellcheck="false" autocomplete="off" aria-label="Link" value="${esc(isEdit ? item.url : '')}">` +
+			`<button type="button" class="bm-dlg-ref" title="Fetch title, description & cover"><i class="ti ti-refresh"></i></button></div>` +
+			`<div class="bm-dlg-meta"><div class="bm-dlg-thumb"><img alt=""><i class="ti ti-photo"></i></div>` +
+			`<div class="bm-dlg-fields">` +
+			`<input class="bm-in-title" type="text" placeholder="Title (auto-filled)" aria-label="Title" value="${esc(isEdit ? item.name : '')}">` +
+			`<input class="bm-in-desc" type="text" placeholder="Short description (optional)" aria-label="Description" value="${esc(isEdit ? item.description : '')}">` +
+			`</div></div>` +
+			`<div class="bm-dlg-label bm-dlg-label-row"><span>Category</span>` +
+			`<button type="button" class="bm-dlg-jev" title="${hasJev ? 'Ask TypeSafe Jev to pick the category' : 'Set Jev API key to auto-classify'}"><i class="ti ti-sparkles"></i><span>Ask Jev</span></button></div>` +
 			`<div class="bm-dlg-tiles" role="radiogroup" aria-label="Category">` +
 			cats.map((c) => `<button type="button" class="bm-tile" role="radio" aria-checked="false" data-cat="${esc(c.id)}" style="${colorVars(c.color)}">` +
-				`<span class="bm-tile-ic"><i class="ti ${esc(c.icon)}"></i></span><span class="bm-tile-name">${esc(c.label)}</span><i class="ti ti-check bm-tile-tick"></i></button>`).join('') +
+				`<span class="bm-tile-ic"><i class="ti ${esc(c.icon)}"></i></span><span class="bm-tile-name">${esc(c.label)}</span>` +
+				`<span class="bm-tile-sug">Auto</span><i class="ti ti-check bm-tile-tick"></i></button>`).join('') +
 			`</div>` +
 			`<div class="bm-dlg-note" role="status" aria-live="polite"></div>` +
-			`<div class="bm-dlg-foot"><span class="bm-dlg-keys"><kbd>Esc</kbd> close <kbd>\u2318\u21b5</kbd> add</span>` +
+			`<div class="bm-dlg-foot"><span class="bm-dlg-keys"><kbd>Esc</kbd> close <kbd>\u2318\u21b5</kbd> ${isEdit ? 'save' : 'add'}</span>` +
 			`<button type="button" class="bm-dlg-cancel">Cancel</button>` +
-			`<button type="submit" class="bm-dlg-go"><span class="bm-spin"></span><span class="bm-dlg-go-text">Add bookmark</span></button></div></form>`;
+			`<button type="submit" class="bm-dlg-go"><span class="bm-spin"></span><span class="bm-dlg-go-text">${isEdit ? 'Save changes' : 'Add bookmark'}</span></button></div></form>`;
 
 		const $ = (sel) => overlay.querySelector(sel);
-		const form = $('.bm-dialog'), input = $('.bm-dlg-url input'), urlBox = $('.bm-dlg-url'), lead = $('.bm-dlg-lead'), fav = $('.bm-dlg-lead img');
+		const form = $('.bm-dialog'), input = $('.bm-in-url'), titleIn = $('.bm-in-title'), descIn = $('.bm-in-desc');
+		const urlBox = $('.bm-dlg-url'), lead = $('.bm-dlg-lead'), fav = $('.bm-dlg-lead img'), refBtn = $('.bm-dlg-ref');
+		const keyBtn = $('.bm-dlg-key'), jevBtn = $('.bm-dlg-jev');
+		const thumbWrap = $('.bm-dlg-thumb'), thumbImg = $('.bm-dlg-thumb img');
 		const tilesEl = $('.bm-dlg-tiles'), note = $('.bm-dlg-note'), go = $('.bm-dlg-go'), goText = $('.bm-dlg-go-text');
 		const tiles = [...overlay.querySelectorAll('.bm-tile')];
 
 		const setNote = (text, kind) => { note.textContent = text || ''; note.className = 'bm-dlg-note' + (text ? ' on ' + (kind || '') : ''); };
 
+		const setThumb = (src) => {
+			if (!src) { thumbWrap.classList.remove('has-img'); thumbImg.removeAttribute('src'); return; }
+			thumbImg.onload = () => thumbWrap.classList.add('has-img');
+			thumbImg.onerror = () => thumbWrap.classList.remove('has-img');
+			thumbImg.src = src;
+		};
+
 		// the tiles, the colour glowing from the top and what the button says all follow the chosen category
 		const paint = () => {
 			for (const t of tiles) {
 				const on = chosen !== null && t.dataset.cat === chosen;
+				const isSug = !userPickedCat && suggestedCat !== null && t.dataset.cat === suggestedCat;
 				t.classList.toggle('on', on);
+				t.classList.toggle('suggested', isSug);
+				const sugEl = t.querySelector('.bm-tile-sug');
+				if (sugEl && isSug) sugEl.textContent = suggestedBadge;
 				t.setAttribute('aria-checked', String(on));
 				t.tabIndex = on || (chosen === null && t === tiles[0]) ? 0 : -1;
 			}
 			const cat = chosen === null ? null : cats.find((c) => c.id === chosen);
 			form.style.cssText = cat ? colorVars(cat.color) : '';
 			form.classList.toggle('tinted', !!cat);
-			goText.textContent = busy ? 'Saving\u2026' : cat ? `Add to ${cat.label}` : 'Add bookmark';
+			goText.textContent = busy
+				? 'Saving\u2026'
+				: isEdit
+					? 'Save changes'
+					: cat ? `Add to ${cat.label}` : 'Add bookmark';
+		};
+
+		const applyHeuristic = (url, title, desc) => {
+			if (userPickedCat) return;
+			const sug = suggestCategory(url, title, desc, cats);
+			if (sug) { suggestedCat = sug; suggestedBadge = 'Auto'; chosen = sug; }
+			paint();
+		};
+
+		const runJev = async (seq, explicit = false) => {
+			const url = normalizeUrl(input.value);
+			if (!url) { if (explicit) setNote('Paste a link first.', 'warn'); return; }
+			if (!this.jevApiKey()) {
+				if (explicit) this.openJevKeyDialog(() => this.openBookmarkDialog({ mode, category, item, onSaved }));
+				return;
+			}
+			if (!explicit && userPickedCat) return;
+			jevBtn.classList.add('loading');
+			setNote('Asking Jev for category\u2026');
+			const res = await this.classifyWithJev({ url, title: titleIn.value, description: descIn.value }, cats);
+			if (this.dialog?.overlay !== overlay || (!explicit && seq !== fetchSeq)) return;
+			jevBtn.classList.remove('loading');
+			if (res.skipped) return;
+			if (res.error) {
+				setNote(`${res.error}${!explicit ? ' — using local match.' : '.'}`, 'warn');
+				if (!explicit) applyHeuristic(url, titleIn.value, descIn.value);
+				return;
+			}
+			if (explicit || !userPickedCat) {
+				userPickedCat = false;
+				suggestedCat = res.categoryId;
+				suggestedBadge = res.badge || 'Jev';
+				chosen = res.categoryId;
+				paint();
+				setNote(res.sure
+					? `Jev chose ${res.label} (${res.badge.replace(/^Jev\s*/, '')}).`
+					: `Jev leans toward ${res.label} (${res.badge.replace(/^Jev\s*/, '')}) — confirm or pick another.`,
+					res.sure ? 'ok' : '');
+			}
+		};
+
+		const runFetch = async (force = false) => {
+			const url = normalizeUrl(input.value);
+			if (!url) return;
+			const seq = ++fetchSeq;
+			fetching = true;
+			refBtn.classList.add('spinning');
+			if (force) setNote('Reading page metadata\u2026');
+			const meta = await this.readPage(url);
+			if (seq !== fetchSeq || this.dialog?.overlay !== overlay) return;
+			fetching = false;
+			refBtn.classList.remove('spinning');
+			fetchedMeta = { url, ...meta, fetched: true, refreshCover: force || !isEdit };
+			if ((force || !titleDirty) && meta.title) titleIn.value = meta.title;
+			if ((force || !descDirty) && meta.description) descIn.value = meta.description;
+			if (meta.image) setThumb(meta.image);
+			if (this.jevApiKey() && !userPickedCat) {
+				await runJev(seq, false);
+			} else {
+				applyHeuristic(url, meta.title || titleIn.value, meta.description || descIn.value);
+				if (force) setNote(meta.title || meta.image ? 'Metadata refreshed.' : 'Site did not expose metadata; edit manually.', meta.title || meta.image ? 'ok' : 'warn');
+			}
+		};
+
+		const scheduleFetch = () => {
+			clearTimeout(fetchTimer);
+			const url = normalizeUrl(input.value);
+			if (!url || isEdit) return;
+			if (!this.jevApiKey()) applyHeuristic(url, titleIn.value, descIn.value);
+			fetchTimer = setTimeout(() => runFetch(false), 450);
 		};
 
 		// the favicon of the site stands where the link icon is, once the field holds a link
 		const syncUrl = () => {
-			const host = hostOf(normalizeUrl(input.value) || '');
+			const url = normalizeUrl(input.value) || '';
+			const host = hostOf(url);
 			if (host === shownHost) return;
 			shownHost = host;
 			lead.classList.remove('fav');
 			fav.removeAttribute('src');
 			if (!host) return;
-			fav.onload = () => { if (shownHost === host) lead.classList.add('fav'); };
-			fav.onerror = () => {};
-			fav.src = `https://${host}/favicon.ico`;
+			this.bindFavicon(fav, host, () => { if (shownHost === host) lead.classList.add('fav'); });
 		};
 
 		const choose = (t, fromKeys) => {
 			chosen = t.dataset.cat;
+			userPickedCat = true;
+			suggestedCat = null;
 			paint();
 			setNote('');
 			if (fromKeys) { t.focus(); return; }
-			(normalizeUrl(input.value) ? go : input).focus();   // a click or Enter on a tile is done with the tiles
+			(normalizeUrl(input.value) ? go : input).focus();
 		};
 
 		const setBusy = (on) => {
 			busy = on;
 			form.classList.toggle('busy', on);
-			for (const el of form.querySelectorAll('input, .bm-tile, .bm-dlg-cancel, .bm-dlg-x')) el.disabled = on;
+			for (const el of form.querySelectorAll('input, .bm-tile, .bm-dlg-cancel, .bm-dlg-x, .bm-dlg-ref, .bm-dlg-jev, .bm-dlg-key')) el.disabled = on;
 			go.disabled = on;
 			paint();
 		};
 
 		const close = (now) => {
 			if (this.dialog?.overlay !== overlay) return;
+			clearTimeout(fetchTimer);
+			fetchSeq++;
 			this.dialog = null;
 			document.removeEventListener('keydown', onKey, true);
 			if (now) overlay.remove();
@@ -459,15 +996,36 @@ class Plugin extends CollectionPlugin {
 			if (busy) return;
 			const url = normalizeUrl(input.value);
 			if (!url) { setNote('Paste a link to a site, like example.com.', 'warn'); this.ui.bounce(urlBox); input.focus(); return; }
-			if (chosen === null) { setNote('Choose what it is.', 'warn'); this.ui.bounce(tilesEl); tiles[0].focus(); return; }
+			if (chosen === null) { setNote('Choose a category.', 'warn'); this.ui.bounce(tilesEl); tiles[0].focus(); return; }
 			setBusy(true);
 			try {
+				const cat = cats.find((c) => c.id === chosen);
+				const catLabel = cat?.id ? cat.label : '';
+				const cleanTitle = titleIn.value.trim();
+				const cleanDesc = descIn.value.trim();
+
+				if (isEdit) {
+					const rec = item.record;
+					if (url !== item.url) rec.prop(FIELD.url)?.set(url);
+					const finalTitle = cleanTitle || hostOf(url) || item.name;
+					if (finalTitle !== item.name) rec.prop(FIELD.title)?.set(finalTitle);
+					if (cleanDesc !== item.description) rec.prop(FIELD.description)?.set(cleanDesc);
+					this.applyCategory(rec, catLabel);
+					if (fetchedMeta?.refreshCover && fetchedMeta.image) await this.setCover(rec, fetchedMeta.image);
+					onSaved?.({ url, host: hostOf(url), name: finalTitle, description: cleanDesc, category: cat?.id || '' });
+					this.ui.addToaster({ title: 'Bookmark updated', message: finalTitle, dismissible: true, autoDestroyTime: 2200 });
+					close();
+					return;
+				}
+
 				const saved = await this.findSaved(url);
 				if (saved) { setNote(`Already saved as \u201c${saved.getName()}\u201d.`, 'warn'); setBusy(false); input.focus(); return; }
-				const cat = cats.find((c) => c.id === chosen);
-				const record = await this.addBookmark(url, cat?.id ? cat.label : '');
+				const metaOverride = fetchedMeta && fetchedMeta.url === url
+					? { ...fetchedMeta, title: cleanTitle || fetchedMeta.title, description: descDirty ? cleanDesc : (cleanDesc || fetchedMeta.description) }
+					: { title: cleanTitle, description: cleanDesc };
+				const record = await this.addBookmark(url, catLabel, metaOverride);
 				if (record) { close(); return; }
-			} catch (e) { console.error('Bookmarks: could not add', e); }
+			} catch (e) { console.error('Bookmarks: could not save', e); }
 			setBusy(false);
 			setNote('The link could not be saved. Try again.', 'warn');
 		};
@@ -477,12 +1035,11 @@ class Plugin extends CollectionPlugin {
 		};
 
 		overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
-		// the dialog's keys are its own: Thymer's shortcuts and the editor do not see them (Escape is taken in the capture phase)
 		for (const type of ['keydown', 'keyup', 'keypress']) overlay.addEventListener(type, (e) => e.stopPropagation());
 		overlay.addEventListener('keydown', (e) => {
 			if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); return; }
 			if (e.key !== 'Tab') return;
-			const order = [$('.bm-dlg-x'), input, tiles.find((t) => t.tabIndex === 0), $('.bm-dlg-cancel'), go].filter((el) => el && !el.disabled);
+			const order = [$('.bm-dlg-x'), input, refBtn, titleIn, descIn, tiles.find((t) => t.tabIndex === 0), $('.bm-dlg-cancel'), go].filter((el) => el && !el.disabled);
 			const at = order.indexOf(document.activeElement);
 			const next = order[(at + (e.shiftKey ? -1 : 1) + order.length) % order.length];
 			if (next) { e.preventDefault(); next.focus(); }
@@ -490,7 +1047,12 @@ class Plugin extends CollectionPlugin {
 		form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
 		$('.bm-dlg-x').addEventListener('click', () => close());
 		$('.bm-dlg-cancel').addEventListener('click', () => close());
-		input.addEventListener('input', () => { syncUrl(); setNote(''); });
+		keyBtn.addEventListener('click', () => this.openJevKeyDialog(() => this.openBookmarkDialog({ mode, category, item, onSaved })));
+		jevBtn.addEventListener('click', () => runJev(++fetchSeq, true));
+		refBtn.addEventListener('click', () => runFetch(true));
+		input.addEventListener('input', () => { syncUrl(); setNote(''); scheduleFetch(); });
+		titleIn.addEventListener('input', () => { titleDirty = true; });
+		descIn.addEventListener('input', () => { descDirty = true; });
 		tilesEl.addEventListener('click', (e) => { const t = e.target.closest('.bm-tile'); if (t) choose(t, false); });
 		tilesEl.addEventListener('keydown', (e) => {
 			const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
@@ -500,24 +1062,28 @@ class Plugin extends CollectionPlugin {
 			choose(tiles[(at + step + tiles.length) % tiles.length], true);
 		});
 
-		// the surface is the panel's colour (what the page is drawn on), else the page's own
 		const css = getComputedStyle(document.body);
 		const surface = css.getPropertyValue('--panel-bg-color').trim() || (css.backgroundColor !== 'rgba(0, 0, 0, 0)' ? css.backgroundColor : '');
 		if (surface) overlay.style.setProperty('--bm-surface', surface);
 		paint();
+		syncUrl();
+		if (isEdit) this.coverUrl(item.record).then((src) => { if (src && this.dialog?.overlay === overlay) setThumb(src); });
 		document.addEventListener('keydown', onKey, true);
 		document.body.appendChild(overlay);
-		this.dialog = { overlay, focus: () => input.focus(), close };
-		input.focus();
+		this.dialog = { overlay, focus: () => (isEdit ? titleIn : input).focus(), close };
+		(isEdit ? titleIn : input).focus();
 
-		// a link on the clipboard is what is usually being saved: filled in, selected, so typing replaces it
-		navigator.clipboard.readText().then((text) => {
-			const url = normalizeUrl(text);
-			if (!url || input.value || this.dialog?.overlay !== overlay) return;
-			input.value = text.trim();
-			input.select();
-			syncUrl();
-		}).catch(() => { /* no permission, or the window is not focused */ });
+		if (!isEdit) {
+			// a link on the clipboard is what is usually being saved: filled in, selected, so typing replaces it
+			navigator.clipboard.readText().then((text) => {
+				const url = normalizeUrl(text);
+				if (!url || input.value || this.dialog?.overlay !== overlay) return;
+				input.value = text.trim();
+				input.select();
+				syncUrl();
+				scheduleFetch();
+			}).catch(() => { /* no permission, or the window is not focused */ });
+		}
 	}
 
 	/** The dialog that asks before a bookmark goes to the trash; `done` is called once it has. Cancel is where the focus starts. */
@@ -583,38 +1149,55 @@ class Plugin extends CollectionPlugin {
 		return null;
 	}
 
-	/** The page's title, description and preview image, or what of them could be read ({} when the site refuses). */
+	/** Reads title, description and preview image: tries direct fetch first, falls back to Microlink API on CORS. */
 	async readPage(url) {
+		const out = { title: '', description: '', image: '' };
 		try {
 			const res = await fetch(url, { signal: AbortSignal.timeout(READ_MS) });
-			if (!res.ok || !/html/.test(res.headers.get('content-type') || '')) return {};
-			const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-			const meta = (...keys) => {
-				for (const k of keys) {
-					const v = doc.querySelector(`meta[property="${k}"], meta[name="${k}"]`)?.getAttribute('content');
-					if (v && v.trim()) return v.trim();
+			if (res.ok && /html/.test(res.headers.get('content-type') || '')) {
+				const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+				const meta = (...keys) => {
+					for (const k of keys) {
+						const v = doc.querySelector(`meta[property="${k}"], meta[name="${k}"]`)?.getAttribute('content');
+						if (v && v.trim()) return v.trim();
+					}
+					return '';
+				};
+				const image = meta('og:image', 'og:image:url', 'twitter:image');
+				out.title = meta('og:title', 'twitter:title') || doc.title.trim();
+				out.description = meta('og:description', 'description', 'twitter:description');
+				out.image = image ? new URL(image, res.url || url).href : '';
+			}
+		} catch { /* CORS or network error: try Microlink fallback below */ }
+
+		if (!out.title || !out.image || !out.description) {
+			try {
+				const res = await fetch(MICROLINK_URL + encodeURIComponent(url), { signal: AbortSignal.timeout(READ_MS) });
+				if (res.ok) {
+					const data = (await res.json())?.data || {};
+					if (!out.title && typeof data.title === 'string') out.title = data.title.trim();
+					if (!out.description && typeof data.description === 'string') out.description = data.description.trim();
+					const img = data.image?.url || data.logo?.url || '';
+					if (!out.image && img) out.image = img;
 				}
-				return '';
-			};
-			const image = meta('og:image', 'og:image:url', 'twitter:image');
-			return {
-				title: meta('og:title', 'twitter:title') || doc.title.trim(),
-				description: meta('og:description', 'description', 'twitter:description'),
-				image: image ? new URL(image, res.url || url).href : '',
-			};
-		} catch {
-			return {};   // CORS, offline or too slow
+			} catch { /* offline or rate-limited */ }
 		}
+		return out;
 	}
 
 	async setCover(record, imageUrl) {
+		if (!imageUrl) return;
 		try {
 			const res = await fetch(imageUrl, { signal: AbortSignal.timeout(READ_MS) });
 			const type = res.headers.get('content-type') || '';
-			if (!res.ok || !type.startsWith('image/')) return;
-			const file = new File([await res.blob()], 'cover.' + (type.split('/')[1] || 'jpg').split(/[;+]/)[0], { type });
-			const blob = await this.data.uploadBlob(file);
-			if (blob) record.setBannerFromBlob(blob);
-		} catch { /* the cover stays a tile */ }
+			if (res.ok && type.startsWith('image/')) {
+				const file = new File([await res.blob()], 'cover.' + (type.split('/')[1] || 'jpg').split(/[;+]/)[0], { type });
+				const blob = await this.data.uploadBlob(file);
+				if (blob) { record.setBannerFromBlob(blob); return; }
+			}
+		} catch { /* image host blocked CORS; fall back to external URL banner */ }
+		try {
+			record.setBanner({ name: 'cover', error: null, guid: null, imgData: null, imgUrl: imageUrl });
+		} catch { /* keep dither cover */ }
 	}
 }

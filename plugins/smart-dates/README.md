@@ -16,16 +16,17 @@ Date words typed in a line, in Turkish or English ("yarın sabah", "2 gün önce
 
 ## What it understands
 
-Numbers can be digits or words up to thirty (`iki`, `üç`, `on`, `two`, `three`, `ten`, `a`, `an`). A Turkish phrase may carry its case ending (`yarına`, `pazartesiye`, `gelecek cumadan`, `pazartesi günü`, `sabah 9da`, `saat 5te`), and `ı` also matches `i`, for text typed without Turkish letters.
+Numbers can be digits, half-hours (`1.5`, `1,5`, `bir buçuk`), or words up to sixty (`iki`, `üç`, `on beş`, `kırk beş`, `two`, `fifteen`, `thirty`, `a`, `an`). All Turkish letters (`ç`, `ğ`, `ı`, `ö`, `ş`, `ü`) also match their ASCII equivalents (`yarin`, `dun`, `carsamba`, `gecen hafta`, `15 subat`, `5 bucukta`). Turkish phrases may carry case endings (`yarına`, `pazartesinden`, `gelecek cumadan`, `sabah 9da`, `saat 5te`).
 
 | | Turkish | English |
 | --- | --- | --- |
-| Days | `bugün`, `yarın`, `dün`, `öbür gün`, `yarından sonra`, `evvelsi gün`, `ertesi gün` | `today`, `tomorrow`, `yesterday`, `day after tomorrow`, `day before yesterday`, `next day` |
-| Weekdays | `pazartesi`, `haftaya salı`, `gelecek cuma`, `geçen pazartesi`, `bu perşembe` | `monday`, `next friday`, `last monday`, `this thursday`, `coming friday` |
+| Days | `bugün`, `yarın`, `dün`, `öbür gün`, `yarından sonra`, `evvelsi gün`, `ertesi gün`, `ay sonu`, `ay başı`, `yıl sonu`, `yılbaşı` | `today`, `tomorrow`, `yesterday`, `day after tomorrow`, `day before yesterday`, `next day`, `end of month` (`eom`), `end of week` (`eow`), `end of year` (`eoy`) |
+| Weekdays | `pazartesi`, `haftaya salı`, `geçen hafta çarşamba`, `gelecek cuma`, `pzt 14:00`, `cmt`, `gelecek pzt` | `monday`, `next friday`, `last week monday`, `this thursday`, `mon 3pm`, `next fri` |
+| Ranges, weekends & quarters | `pazartesiden cumaya`, `15-20 aralık`, `15 ile 20 aralık arası`, `28 aralık - 5 ocak`, `pzt - cum`, `bu hafta sonu`, `gelecek hafta sonu`, `2. çeyrek`, `gelecek çeyrek` | `monday to friday`, `mon-fri`, `dec 15-20`, `this weekend`, `next weekend`, `last weekend`, `2026 Q2`, `this/next/last quarter` |
 | Weeks, months, years | `geçen hafta`, `gelecek ay`, `bu yıl`, `önümüzdeki sene`, `haftaya`, `seneye` | `last week`, `next month`, `this year` |
-| Counted | `2 gün önce`, `üç gün sonra`, `2 hafta sonra`, `3 saat sonra`, `10 dakika önce`, `yarım saat sonra` | `3 days ago`, `three days after`, `two weeks later`, `in 3 days`, `2 hours from now`, `half an hour later` |
-| Dates | `15 aralık`, `15 aralık 2025`, `aralık 2025`, `geçen aralık`, `geçen sene aralık`, `15.12.2025`, `2025-12-15` | `december 15`, `15th of december`, `dec 15, 2025`, `december 2025`, `last december`, `last year december` |
-| Times | `saat 5`, `saat 17:30'da`, `saat 5 buçukta`, `sabah 9'da`, `akşam saat 7`, `gece 11:30`, `17:30`, `öğlen` | `3pm`, `3:30 pm`, `at 5`, `at 17:30`, `17:30`, `noon`, `midnight` |
+| Counted | `2 gün önce`, `üç gün sonra`, `15 dk sonra`, `2 sa önce`, `1.5 saat sonra`, `bir buçuk saat sonra`, `yarım saat önce` | `3 days ago`, `three days after`, `15 mins later`, `2 hrs ago`, `in 1.5 hours`, `half an hour ago`, `in a fortnight` |
+| Dates | `15 aralık`, `15 ara`, `15 aralık 2025`, `aralık 2025`, `geçen aralık`, `geçen sene aralık`, `15.12.2025`, `2025-12-15` | `december 15`, `15th of december`, `dec 15, 2025`, `december 2025`, `last december`, `last year december` |
+| Times & time ranges | `saat 5`, `saat 5'i çeyrek geçe`, `saat 5'e 10 kala`, `5 buçukta`, `sabah 9'da`, `14:00-16:00`, `saat 2-4`, `10'dan 12'ye`, `yarın 14:00-16:00` | `3pm`, `quarter past 5`, `quarter to 5`, `half past 8am`, `14:00-16:00`, `2-4pm`, `tomorrow 3pm - 5pm`, `noon`, `midnight` |
 | Parts of a day | `bu sabah`, `bu öğleden sonra`, `bu akşam`, `bu gece` | `this morning`, `this afternoon`, `this evening`, `tonight` |
 
 A day and a time next to each other are one tag: `yarın sabah`, `yarın saat 5`, `pazartesi akşam`, `tomorrow at 3pm`, `monday evening`, `5pm tomorrow`. A time alone becomes a time tag. A part of the day alone (`akşam`, `evening`) is not a date. A bare hour from 1 to 6 means the afternoon (`saat 5` is 17:00). Some words are only dates with a qualifier, since they are often plain words: a month name alone (`may`, `ekim`), and `pazar` and `cuma` without `günü` or a word like `gelecek`. Dates with dots or slashes are read day first. Counted days are a single day; counted weeks and months are ranges; counted hours and minutes are a time from now.

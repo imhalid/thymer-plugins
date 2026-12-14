@@ -65,8 +65,8 @@ const onMobile = () => {
 /** Thymer marks the theme on <html>/<body>; without that, the body's background decides. */
 function isDarkTheme() {
 	const h = document.documentElement.classList, b = document.body.classList;
-	if (h.contains('theme-dark') || b.contains('theme-dark')) return true;
-	if (h.contains('theme-light') || b.contains('theme-light')) return false;
+	if (h.contains('theme-dark') || b.contains('theme-dark') || h.contains('basic-dark') || h.contains('is-dark')) return true;
+	if (h.contains('theme-light') || b.contains('theme-light') || h.contains('basic-light') || h.contains('is-light')) return false;
 	const m = (getComputedStyle(document.body).backgroundColor || '').match(/[\d.]+/g);
 	if (m && m.length >= 3 && !(m.length > 3 && Number(m[3]) === 0)) return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2] < 128;
 	return !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
@@ -337,9 +337,10 @@ class Plugin extends AppPlugin {
 		this.dark = isDarkTheme();
 		fxImages();   // decode the textures now, not at the first click
 
-		this.ui.addCommandPaletteCommand({ label: 'Cursor FX: choose preset…', icon: 'ti-pointer', onSelected: () => this.dialog() });
-		this.ui.addCommandPaletteCommand({ label: 'Cursor FX: next preset', icon: 'ti-color-swatch', onSelected: () => this.choose({ preset: PRESETS[(PRESETS.indexOf(this.preset) + 1) % PRESETS.length].id, on: true }, true) });
-		this.ui.addCommandPaletteCommand({ label: 'Cursor FX: turn on or off', icon: 'ti-toggle-right', onSelected: () => this.choose({ on: !this.cfg.on }, true) });
+		const addCmd = (opts) => { const h = this.ui.addCommandPaletteCommand(opts); if (h) this.cleanup.push(() => h.remove?.()); };
+		addCmd({ label: 'Cursor FX: choose preset…', icon: 'ti-pointer', onSelected: () => this.dialog() });
+		addCmd({ label: 'Cursor FX: next preset', icon: 'ti-color-swatch', onSelected: () => this.choose({ preset: PRESETS[(PRESETS.indexOf(this.preset) + 1) % PRESETS.length].id, on: true }, true) });
+		addCmd({ label: 'Cursor FX: turn on or off', icon: 'ti-toggle-right', onSelected: () => this.choose({ on: !this.cfg.on }, true) });
 
 		const listen = (target, type, fn, opts) => { target.addEventListener(type, fn, opts); this.cleanup.push(() => target.removeEventListener(type, fn, opts)); };
 		const cap = { capture: true, passive: true };
@@ -351,7 +352,8 @@ class Plugin extends AppPlugin {
 		theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 		theme.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 		this.cleanup.push(() => theme.disconnect());
-		this.events.on('global-plugin.updated', () => this.readConfig());
+		const evId = this.events.on('global-plugin.updated', () => this.readConfig());
+		if (evId) this.cleanup.push(() => this.events.off(evId));
 	}
 
 	onUnload() {

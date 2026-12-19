@@ -20,6 +20,7 @@ Personal plugins and a theme for [Thymer](https://thymer.com). Each one has its 
 | <img src="plugins/watercolor-banner/images/overview.png" width="200"> | [Watercolor Banner](plugins/watercolor-banner) | A pencil-and-watercolour landscape at the top of each page (ten scenes, time-of-day light, live weather, custom palettes & paper textures), a sketchbook page at the bottom and geometry studies on the start screen |
 | <img src="plugins/calendar-plus/images/overview.png" width="200"> | [Calendar Plus](plugins/calendar-plus) | Thymer's date picker with its days as tiles, tinted by how much changed that day, and a Today button |
 | <img src="plugins/bookmarks/images/overview.png" width="200"> | [Bookmarks](plugins/bookmarks) | A collection for saved sites: cards by category with covers and favicons, category chips and an Add bookmark dialog |
+| | [Keys](plugins/keys) | A collection for API keys, tokens, passwords and keystores: cards by kind with values hidden as dots, one-click copy, and an import from a page of notes |
 | <img src="plugins/achievements/images/overview.png" width="120"> | [Mascot](plugins/achievements) | A small 3D knight at the top of the sidebar that watches the pointer, nods while you type and salutes |
 | | [HUD Sounds](plugins/hud-sounds) | Short synthesized sounds for tasks, lines, menus and page changes, panned to where they happen; nothing loaded |
 | | [BetterSidebar](plugins/better-sidebar) | The sidebar opens and closes on a curve, and its rows stay in place while it moves instead of vanishing |
@@ -39,7 +40,6 @@ Restyles of Thymer's own interface as dark tinted cards, made to go together.
 | <img src="plugins/better-task/images/overview.png" width="200"> | [BetterTask](plugins/better-task) | Vector task status icons with colours, animations and bursts, subtask progress rings, Alt+click custom statuses and smart task paste |
 | <img src="plugins/better-toast/images/overview.png" width="200"> | [BetterToast](plugins/better-toast) | Toasts as dark tinted cards coloured by kind, stacked by their real height, sliding away when dismissed |
 | <img src="plugins/better-tooltip/images/overview.png" width="200"> | [BetterTooltip](plugins/better-tooltip) | Tooltips as small rounded pills with keyboard chips and a soft spring-in |
-| <img src="plugins/better-views/images/overview.png" width="200"> | [BetterViews](plugins/better-views) | Collection boards, tables, gallery and list cards as tinted cards with chip-style property pills |
 
 ## Themes
 

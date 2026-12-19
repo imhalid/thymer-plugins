@@ -1,0 +1,120 @@
+{
+  "ver": 1,
+  "name": "Keys",
+  "icon": "ti-key",
+  "color": 10,
+  "home": false,
+  "page_field_ids": [],
+  "item_name": "Key",
+  "description": "API anahtarları, tokenlar, şifreler ve keystore bilgileri",
+  "show_sidebar_items": false,
+  "sidebar_display_mode": {
+    "mode": "hidden_records"
+  },
+  "show_cmdpal_items": true,
+  "property_sets": [],
+  "property_style": "pills",
+  "property_set_default": "filled",
+  "property_pinned": [],
+  "fields": [
+    {
+      "id": "kind",
+      "label": "Kind",
+      "type": "choice",
+      "icon": "ti-tag",
+      "active": true,
+      "many": false,
+      "read_only": false,
+      "choices": [
+        { "id": "api", "label": "API key", "icon": "ti-key", "color": "4", "active": true },
+        { "id": "token", "label": "Token", "icon": "ti-ticket", "color": "5", "active": true },
+        { "id": "password", "label": "Password", "icon": "ti-lock", "color": "1", "active": true },
+        { "id": "login", "label": "Login", "icon": "ti-user", "color": "2", "active": true },
+        { "id": "recovery", "label": "Recovery code", "icon": "ti-lifebuoy", "color": "14", "active": true },
+        { "id": "keystore", "label": "Keystore", "icon": "ti-certificate", "color": "10", "active": true },
+        { "id": "secret", "label": "Secret", "icon": "ti-shield", "color": "7", "active": true }
+      ]
+    },
+    {
+      "id": "value",
+      "label": "Value",
+      "type": "text",
+      "icon": "ti-key",
+      "active": true,
+      "many": false,
+      "read_only": false
+    },
+    {
+      "id": "username",
+      "label": "Username",
+      "type": "text",
+      "icon": "ti-user",
+      "active": true,
+      "many": false,
+      "read_only": false
+    },
+    {
+      "id": "note",
+      "label": "Note",
+      "type": "text",
+      "icon": "ti-align-left",
+      "active": true,
+      "many": false,
+      "read_only": false
+    },
+    { "icon": "ti-abc", "id": "title", "label": "Title", "many": false, "read_only": false, "active": true, "type": "text" },
+    { "icon": "ti-clock-edit", "id": "updated_at", "label": "Modified", "many": false, "read_only": true, "active": true, "type": "datetime" },
+    { "icon": "ti-clock-plus", "id": "created_at", "label": "Created", "many": false, "read_only": true, "active": true, "type": "datetime" }
+  ],
+  "sidebar_record_sort_dir": "desc",
+  "sidebar_record_sort_field_id": "updated_at",
+  "managed": {
+    "fields": false,
+    "views": false,
+    "sidebar": false
+  },
+  "custom": {},
+  "views": [
+    {
+      "id": "keys",
+      "label": "Keys",
+      "type": "custom",
+      "icon": "ti-key",
+      "description": "",
+      "query": "",
+      "read_only": false,
+      "shown": true,
+      "field_ids": ["title"],
+      "sort_field_id": "title",
+      "sort_dir": "asc",
+      "group_by_field_id": null,
+      "opts": {}
+    },
+    {
+      "id": "table",
+      "label": "Table",
+      "type": "table",
+      "icon": "ti-table",
+      "description": "",
+      "read_only": false,
+      "shown": true,
+      "sort_field_id": "kind",
+      "sort_dir": "asc",
+      "group_by_field_id": null,
+      "field_ids": ["title", "kind", "username", "note", "updated_at"]
+    },
+    {
+      "id": "list",
+      "type": "list",
+      "icon": "ti-list",
+      "label": "List",
+      "description": "",
+      "read_only": false,
+      "shown": true,
+      "field_ids": ["title", "kind"],
+      "sort_dir": "asc",
+      "sort_field_id": "title",
+      "group_by_field_id": "kind"
+    }
+  ]
+}

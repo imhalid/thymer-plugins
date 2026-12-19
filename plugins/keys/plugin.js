@@ -7,9 +7,10 @@
  * again 45 seconds later, if it is still there). A value of several "Label: value" lines (a keystore's alias, passwords
  * and fingerprints) is a row per line, each with its own eye and copy; a login's username is a row of its own, shown.
  *
- * Above the cards: a chip per kind with its count, the Import button and the Add key button. Thymer's own search bar above
+ * Above the cards: a chip per kind with its count, the .env, Import and Add key buttons. Thymer's own search bar above
  * the view filters the cards. Add key (or `Keys: add key`) asks for a name, the value, an optional username and the kind.
- * Import (or `Keys: import from a page`) reads a page of notes ("resend: re_...", a code block of tokens, an e-mail with its
+ * Add from .env (or `Keys: add from .env`) parses pasted `KEY=VALUE` lines into separate keys or one grouped card.
+ * Import (or `Keys: import from a page`) reads a page of notes ("resend: re_...", `.env` lines, a code block of tokens, an e-mail with its
  * password on the next line, a pasted keystore report) and lists what it found, each ticked, named and given a kind, for
  * the user to check before anything is saved; links and plain text are left out, and a value already saved is not ticked.
  * The page itself is left as it is.
@@ -31,8 +32,56 @@ const colorVars = (color) => {
 };
 const dots = (v) => '•'.repeat(Math.min(18, Math.max(8, v.length)));
 
-/** "Label: value", "Label; value", "Label = value" or "Label    value" (a column of a pasted report); null for anything else. */
+/** Parses one .env line (`KEY=VALUE`, optional `export `, quotes, inline `# comment`); null for comments or non-env lines. */
+const parseEnvLine = (line) => {
+	const s = (line || '').trim();
+	if (!s || s.startsWith('#')) return null;
+	const m = s.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*=\s*(.*)$/);
+	if (!m) return null;
+	const key = m[1];
+	const raw = m[2].trim();
+	if (!raw) return null;
+	let value;
+	const q = raw[0];
+	if ((q === '"' || q === "'" || q === '`') && raw.length >= 2) {
+		let end = -1;
+		for (let i = 1; i < raw.length; i++) {
+			if (q === '"' && raw[i] === '\\' && i + 1 < raw.length) { i++; continue; }
+			if (raw[i] === q) { end = i; break; }
+		}
+		if (end !== -1) {
+			const rest = raw.slice(end + 1).trim();
+			if (rest && !rest.startsWith('#')) value = raw;
+			else {
+				value = raw.slice(1, end);
+				if (q === '"') value = value.replace(/\\(["\\])/g, '$1');
+			}
+		} else value = raw;
+	} else {
+		value = raw.replace(/\s+#.*$/, '').trim();
+	}
+	if (!value || /^=+$/.test(value)) return null;
+	return { label: key, value };
+};
+
+/** Parses multi-line .env text into { entries: [{ name, value, kind }], skipped }. */
+const parseEnv = (text) => {
+	const entries = [];
+	let skipped = 0;
+	for (const line of (text || '').split(/\r?\n/)) {
+		const s = line.trim();
+		if (!s || s.startsWith('#')) continue;
+		const p = parseEnvLine(s);
+		if (p) entries.push({ name: p.label, value: p.value, kind: guessKind(p.label, p.value) });
+		else skipped++;
+	}
+	return { entries, skipped };
+};
+
+/** "Label: value", "Label; value", "KEY=value", "Label = value" or "Label    value" (a column of a pasted report); null for anything else. */
 const splitPair = (line) => {
+	const env = parseEnvLine(line);
+	if (env) return env;
 	const m = line.match(/^([^:;=]{1,60}?)\s*[:;=]\s+(\S.*)$/) || line.match(/^(\S.{0,58}?)\s{2,}(\S.*)$/);
 	if (!m || /:\/\//.test(m[1])) return null;
 	return { label: m[1].trim(), value: m[2].trim() };
@@ -93,6 +142,12 @@ const parseNotes = (lines) => {
 			const label = context || 'Code block';
 			context = '';
 			if (!texts.length) continue;
+			const envLines = texts.filter((t) => !t.startsWith('#'));
+			const envParsed = envLines.length ? parseEnv(envLines.join('\n')) : { entries: [], skipped: 0 };
+			if (envParsed.entries.length && !envParsed.skipped) {
+				envParsed.entries.forEach((e) => add(e.name, e.value, '', e.kind));
+				continue;
+			}
 			if (texts.every((t) => isToken(t))) {
 				texts.forEach((t, n) => add(texts.length > 1 ? `${label} ${n + 1}` : label, t));
 				continue;
@@ -143,6 +198,7 @@ class Plugin extends CollectionPlugin {
 		this.clipTimer = null;
 		this.views.register(VIEW, (ctx) => this.createView(ctx));
 		this.ui.addCommandPaletteCommand({ label: 'Keys: add key', icon: 'ti-key', onSelected: () => this.openAddDialog(this.kind) });
+		this.ui.addCommandPaletteCommand({ label: 'Keys: add from .env', icon: 'ti-file-code', onSelected: () => this.openEnvDialog('', this.kind) });
 		this.ui.addCommandPaletteCommand({ label: 'Keys: import from a page', icon: 'ti-download', onSelected: () => this.openImportDialog() });
 	}
 
@@ -198,7 +254,7 @@ class Plugin extends CollectionPlugin {
 
 		const row = (label, value, secret) =>
 			`<div class="ky-row${secret ? ' secret' : ''}">` +
-			(label ? `<span class="ky-label">${esc(label)}</span>` : '') +
+			(label ? `<span class="ky-label" title="${esc(label)}">${esc(label)}</span>` : '') +
 			`<code class="ky-val" data-dots="${esc(dots(value))}">${secret ? esc(dots(value)) : esc(value)}</code>` +
 			(secret ? `<button class="ky-btn ky-eye" title="Show"><i class="ti ti-eye"></i></button>` : '') +
 			`<button class="ky-btn ky-copy" title="Copy"><i class="ti ti-copy"></i></button></div>`;
@@ -211,6 +267,7 @@ class Plugin extends CollectionPlugin {
 			const rows = rowsOf(r.value);
 			el.innerHTML = `<div class="ky-head"><span class="ky-ic"><i class="ti ${esc(kind.icon)}"></i></span>` +
 				`<button class="ky-name" title="Open page">${esc(r.name)}</button>` +
+				(rows.length > 1 ? `<button class="ky-btn ky-copy-all" title="Copy all"><i class="ti ti-copy"></i></button>` : '') +
 				`<button class="ky-btn ky-del" title="Delete key"><i class="ti ti-trash"></i></button></div>` +
 				`<div class="ky-rows">` +
 				(r.username ? row(rows.length > 1 ? 'Username' : '', r.username, false) : '') +
@@ -288,12 +345,14 @@ class Plugin extends CollectionPlugin {
 				root = ctx.getElement();
 				root.classList.add('ky');
 				root.innerHTML = `<div class="ky-bar"><div class="ky-chips"></div>` +
+					`<button class="ky-env" type="button"><i class="ti ti-file-code"></i>.env</button>` +
 					`<button class="ky-import" type="button"><i class="ti ti-download"></i>Import</button>` +
 					`<button class="ky-add" type="button"><i class="ti ti-plus"></i>Add key</button>` +
 					`</div><div class="ky-groups"></div>`;
 				chips = root.querySelector('.ky-chips');
 				groups = root.querySelector('.ky-groups');
 				root.querySelector('.ky-add').addEventListener('click', () => this.openAddDialog(state.kind));
+				root.querySelector('.ky-env').addEventListener('click', () => this.openEnvDialog('', state.kind));
 				root.querySelector('.ky-import').addEventListener('click', () => this.openImportDialog());
 				chips.addEventListener('click', (e) => {
 					const chip = e.target.closest('.ky-chip');
@@ -308,6 +367,15 @@ class Plugin extends CollectionPlugin {
 					const r = state.records.find((x) => x.guid === el.dataset.guid);
 					if (e.target.closest('.ky-name')) ctx.openRecordInOtherPanel(el.dataset.guid);
 					else if (e.target.closest('.ky-del')) remove(el.dataset.guid);
+					else if (e.target.closest('.ky-copy-all') && r) {
+						const btn = e.target.closest('.ky-copy-all');
+						this.copy(r.value, r.name || 'Key').then((ok) => {
+							if (!ok) return;
+							btn.classList.add('done');
+							btn.querySelector('i').className = 'ti ti-check';
+							setTimeout(() => { btn.classList.remove('done'); btn.querySelector('i').className = 'ti ti-copy'; }, 1200);
+						});
+					}
 					else if (rowEl && e.target.closest('.ky-eye')) reveal(rowEl);
 					else if (rowEl && (e.target.closest('.ky-copy') || e.target.closest('.ky-val'))) {
 						const label = rowEl.querySelector('.ky-label')?.textContent;
@@ -399,8 +467,9 @@ class Plugin extends CollectionPlugin {
 			`<div class="ky-dlg-label">Name</div>` +
 			`<div class="ky-field"><input class="ky-in-name" type="text" placeholder="Resend, GitHub token, admin login…" spellcheck="false" autocomplete="off" aria-label="Name"></div>` +
 			`<div class="ky-dlg-label">Value</div>` +
-			`<div class="ky-field ky-secret-field"><textarea class="ky-in-value masked" rows="1" placeholder="Paste the key" spellcheck="false" autocomplete="off" aria-label="Value"></textarea>` +
+			`<div class="ky-field ky-secret-field"><textarea class="ky-in-value masked" rows="1" placeholder="Paste the key or KEY=VALUE lines" spellcheck="false" autocomplete="off" aria-label="Value"></textarea>` +
 			`<button type="button" class="ky-btn ky-in-eye" title="Show"><i class="ti ti-eye"></i></button></div>` +
+			`<div class="ky-env-hint" hidden><span class="ky-env-hint-text"></span><button type="button" class="ky-env-hint-go">Add as .env →</button></div>` +
 			`<div class="ky-dlg-label">Username <em>optional</em></div>` +
 			`<div class="ky-field"><input class="ky-in-user" type="text" placeholder="For a login" spellcheck="false" autocomplete="off" aria-label="Username"></div>` +
 			`<div class="ky-dlg-label">What is it?</div>` +
@@ -413,8 +482,14 @@ class Plugin extends CollectionPlugin {
 			`<button type="submit" class="ky-dlg-go"><span class="ky-spin"></span><span class="ky-go-text">Add key</span></button></div>`);
 
 		const name = $('.ky-in-name'), value = $('.ky-in-value'), user = $('.ky-in-user'), note = $('.ky-dlg-note'), goText = $('.ky-go-text');
+		const envHint = $('.ky-env-hint'), envHintText = $('.ky-env-hint-text');
 		const tiles = [...form.querySelectorAll('.ky-tile')];
 		const setNote = (text) => { note.textContent = text || ''; note.classList.toggle('on', !!text); };
+		const checkEnvHint = () => {
+			const parsed = /\n/.test(value.value) ? parseEnv(value.value) : { entries: [] };
+			envHint.hidden = parsed.entries.length < 2;
+			if (!envHint.hidden) envHintText.textContent = `${parsed.entries.length} .env pairs detected`;
+		};
 		const paint = () => {
 			for (const t of tiles) {
 				const on = t.dataset.kind === chosen;
@@ -439,7 +514,43 @@ class Plugin extends CollectionPlugin {
 			$('.ky-in-eye i').className = masked ? 'ti ti-eye' : 'ti ti-eye-off';
 			value.focus();
 		});
-		for (const el of [name, value, user]) el.addEventListener('input', () => { setNote(''); guess(); if (el === value) grow(); });
+		$('.ky-env-hint-go').addEventListener('click', () => {
+			const raw = value.value;
+			const k = chosen || '';
+			close(true);
+			this.openEnvDialog(raw, k);
+		});
+		const onPasteEnv = (e, fromName) => {
+			const clip = e.clipboardData?.getData('text') || '';
+			if (!clip || !clip.includes('=')) return;
+			const parsed = parseEnv(clip);
+			if (parsed.entries.length === 1 && !parsed.skipped) {
+				const target = fromName ? name : value;
+				const other = fromName ? value : name;
+				const replacesAll = target.selectionStart === 0 && target.selectionEnd === target.value.length;
+				if (!other.value.trim() && (!target.value.trim() || replacesAll)) {
+					e.preventDefault();
+					name.value = parsed.entries[0].name;
+					value.value = parsed.entries[0].value;
+					setNote('');
+					grow();
+					guess();
+					checkEnvHint();
+					return;
+				}
+			}
+			if (fromName && parsed.entries.length >= 2 && !value.value.trim()) {
+				e.preventDefault();
+				value.value = clip.trim();
+				setNote('');
+				grow();
+				guess();
+				checkEnvHint();
+			}
+		};
+		name.addEventListener('paste', (e) => onPasteEnv(e, true));
+		value.addEventListener('paste', (e) => onPasteEnv(e, false));
+		for (const el of [name, value, user]) el.addEventListener('input', () => { setNote(''); guess(); if (el === value) { grow(); checkEnvHint(); } });
 		form.querySelector('.ky-tiles').addEventListener('click', (e) => {
 			const t = e.target.closest('.ky-tile');
 			if (!t) return;
@@ -473,6 +584,191 @@ class Plugin extends CollectionPlugin {
 		form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
 		paint();
 		name.focus();
+	}
+
+	/**
+	 * The dialog that adds .env pairs: paste `KEY=VALUE` lines and save them directly as separate keys (default) or as one
+	 * grouped card. Comments and blank lines are skipped, values stay masked as dots, and duplicates are unticked by default.
+	 */
+	async openEnvDialog(initialText = '', kind = '') {
+		if (this.dialog) { this.dialog.focus(); return; }
+		const esc = (s) => this.ui.htmlEscape(s || '');
+		const kinds = this.kinds().filter((k) => k.id);
+		const defaultKind = kinds.some((k) => k.id === kind) ? kind : (kinds.find((k) => k.id === 'secret')?.id || kinds[0]?.id || 'secret');
+		const saved = await this.savedValues();
+		let mode = 'separate', entries = [], skipped = 0, busy = false, groupKind = defaultKind, touchedGroupName = false;
+		const overrides = new Map(); // key + '\0' + value -> { on, kind, name }
+
+		const suggestGroupName = (list) => {
+			if (list.length < 2) return '';
+			const parts = list.map((e) => e.name.split('_').filter(Boolean));
+			const first = parts[0]?.[0];
+			if (!first || first.length < 2) return '';
+			if (parts.every((p) => p[0] === first)) return first[0] + first.slice(1).toLowerCase();
+			return '';
+		};
+
+		const { form, $, close } = this.modal(
+			`<button type="button" class="ky-dlg-x" title="Close" aria-label="Close"><i class="ti ti-x"></i></button>` +
+			`<h2>Add from .env</h2><p class="ky-dlg-sub">Paste <code>KEY=VALUE</code> lines. Comments and blank lines are skipped; every value stays hidden as dots.</p>` +
+			`<div class="ky-dlg-label">.env</div>` +
+			`<div class="ky-field ky-env-field"><textarea class="ky-in-env" rows="5" placeholder="META_APP_ID=…&#10;META_APP_SECRET=…&#10;REDIRECT_URI=…" spellcheck="false" autocomplete="off" aria-label=".env lines"></textarea></div>` +
+			`<div class="ky-env-head" hidden><div class="ky-dlg-label ky-env-count"></div>` +
+			`<div class="ky-seg" role="tablist" aria-label="Save mode">` +
+			`<button type="button" class="on" data-mode="separate" role="tab" aria-selected="true">Separate keys</button>` +
+			`<button type="button" data-mode="group" role="tab" aria-selected="false">One card</button></div></div>` +
+			`<div class="ky-env-card-opts" hidden>` +
+			`<div class="ky-field ky-env-card-name"><input class="ky-in-group-name" type="text" placeholder="Card name (e.g. Meta, Production .env)" spellcheck="false" autocomplete="off" aria-label="Card name"></div>` +
+			`<select class="ky-item-kind ky-group-kind" aria-label="Kind">${kinds.map((x) => `<option value="${esc(x.id)}"${x.id === groupKind ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>` +
+			`<div class="ky-found ky-env-list" hidden></div>` +
+			`<div class="ky-dlg-note" role="status" aria-live="polite"></div>` +
+			`<div class="ky-dlg-foot"><span class="ky-dlg-keys"><kbd>Esc</kbd> close <kbd>⌘↵</kbd> add</span>` +
+			`<button type="button" class="ky-dlg-cancel">Cancel</button>` +
+			`<button type="submit" class="ky-dlg-go" disabled><span class="ky-spin"></span><span class="ky-go-text">Add keys</span></button></div>`,
+			{ className: 'ky-env-dlg' });
+
+		const input = $('.ky-in-env'), head = $('.ky-env-head'), countEl = $('.ky-env-count');
+		const cardOpts = $('.ky-env-card-opts'), groupName = $('.ky-in-group-name'), groupKindEl = $('.ky-group-kind');
+		const list = $('.ky-env-list'), note = $('.ky-dlg-note'), go = $('.ky-dlg-go'), goText = $('.ky-go-text');
+		const setNote = (text) => { note.textContent = text || ''; note.classList.toggle('on', !!text); };
+		const selected = () => entries.filter((e) => e.on);
+
+		const paintGroupKind = () => {
+			const k = kinds.find((x) => x.id === groupKind) || kinds[kinds.length - 1];
+			if (k) groupKindEl.style.cssText = colorVars(k.color);
+		};
+
+		const paintGo = () => {
+			const n = selected().length;
+			go.disabled = busy || !n;
+			if (busy) goText.textContent = 'Saving…';
+			else if (mode === 'group') goText.textContent = n ? `Add card (${n})` : 'Add card';
+			else goText.textContent = n ? `Add ${n} key${n === 1 ? '' : 's'}` : 'Add keys';
+		};
+
+		const renderList = () => {
+			const has = entries.length > 0;
+			head.hidden = !has;
+			list.hidden = !has;
+			cardOpts.hidden = !has || mode !== 'group';
+			list.classList.toggle('grouped', mode === 'group');
+			if (!has) {
+				list.replaceChildren();
+				setNote(skipped ? `Could not parse ${skipped} line${skipped === 1 ? '' : 's'}. Use KEY=VALUE format.` : '');
+				paintGo();
+				return;
+			}
+			countEl.textContent = `${entries.length} key${entries.length === 1 ? '' : 's'} parsed`;
+			if (mode === 'group' && !touchedGroupName && !groupName.value.trim()) {
+				const s = suggestGroupName(entries);
+				if (s) groupName.value = s;
+			}
+			list.innerHTML = entries.map((e, n) => {
+				const k = kinds.find((x) => x.id === e.kind) || kinds[kinds.length - 1];
+				return `<label class="ky-item${e.on ? ' on' : ''}" data-i="${n}" style="${colorVars(k.color)}">` +
+					`<input type="checkbox" ${e.on ? 'checked' : ''} aria-label="Include">` +
+					`<select class="ky-item-kind" aria-label="Kind">${kinds.map((x) => `<option value="${esc(x.id)}"${x.id === e.kind ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select>` +
+					`<input class="ky-item-name" type="text" value="${esc(e.name)}" spellcheck="false" aria-label="Key">` +
+					`<span class="ky-item-val">${esc(dots(e.value))}${e.dup ? ' <b>already saved</b>' : ''}</span></label>`;
+			}).join('');
+			setNote(skipped ? `Skipped ${skipped} non-env line${skipped === 1 ? '' : 's'}.` : '');
+			paintGo();
+		};
+
+		const sync = () => {
+			const parsed = parseEnv(input.value);
+			skipped = parsed.skipped;
+			entries = parsed.entries.map((e) => {
+				const sig = e.name + '\u0000' + e.value;
+				const prev = overrides.get(sig);
+				const dup = saved.has(e.value);
+				return {
+					sig,
+					name: prev?.name ?? e.name,
+					value: e.value,
+					kind: prev?.kind ?? e.kind,
+					dup,
+					on: prev ? prev.on : !dup,
+				};
+			});
+			renderList();
+		};
+
+		input.addEventListener('input', sync);
+		groupName.addEventListener('input', () => { touchedGroupName = true; setNote(''); });
+		groupKindEl.addEventListener('change', () => { groupKind = groupKindEl.value; paintGroupKind(); });
+		form.querySelector('.ky-seg').addEventListener('click', (e) => {
+			const b = e.target.closest('button[data-mode]');
+			if (!b || b.dataset.mode === mode) return;
+			mode = b.dataset.mode;
+			for (const btn of form.querySelectorAll('.ky-seg button')) {
+				const on = btn.dataset.mode === mode;
+				btn.classList.toggle('on', on);
+				btn.setAttribute('aria-selected', String(on));
+			}
+			renderList();
+			if (mode === 'group' && !groupName.value.trim()) groupName.focus();
+		});
+		list.addEventListener('input', (e) => {
+			const item = e.target.closest('.ky-item');
+			const entry = item && entries[Number(item.dataset.i)];
+			if (!entry) return;
+			if (e.target.type === 'checkbox') { entry.on = e.target.checked; item.classList.toggle('on', entry.on); }
+			else if (e.target.classList.contains('ky-item-name')) entry.name = e.target.value;
+			overrides.set(entry.sig, { on: entry.on, kind: entry.kind, name: entry.name });
+			paintGo();
+		});
+		list.addEventListener('change', (e) => {
+			const item = e.target.closest('.ky-item');
+			const entry = item && entries[Number(item.dataset.i)];
+			if (!entry || !e.target.classList.contains('ky-item-kind')) return;
+			entry.kind = e.target.value;
+			overrides.set(entry.sig, { on: entry.on, kind: entry.kind, name: entry.name });
+			const k = kinds.find((x) => x.id === entry.kind);
+			if (k) item.style.cssText = colorVars(k.color);
+		});
+
+		const submit = async () => {
+			const chosenEntries = selected();
+			if (busy || !chosenEntries.length) return;
+			if (mode === 'group' && !groupName.value.trim()) {
+				setNote('Give the card a name.');
+				this.ui.bounce(groupName.parentElement);
+				groupName.focus();
+				return;
+			}
+			busy = true;
+			form.classList.add('busy');
+			paintGo();
+			if (mode === 'group') {
+				const combined = chosenEntries.map((e) => `${e.name.trim() || 'KEY'}=${e.value}`).join('\n');
+				const record = await this.addKey({ name: groupName.value.trim(), value: combined, kind: groupKind }).catch(() => null);
+				if (record) {
+					this.ui.addToaster({ title: 'Key saved', message: `${record.getName()} (${chosenEntries.length} values)`, dismissible: true, autoDestroyTime: 3000 });
+					close();
+					return;
+				}
+				busy = false;
+				form.classList.remove('busy');
+				paintGo();
+				setNote('The card could not be saved. Try again.');
+				return;
+			}
+			let n = 0;
+			for (const entry of chosenEntries) {
+				try { if (await this.addKey({ name: entry.name.trim() || 'Key', value: entry.value, kind: entry.kind })) n++; }
+				catch (err) { console.error('Keys: could not save .env entry', err); }
+			}
+			this.ui.addToaster({ title: `Added ${n} key${n === 1 ? '' : 's'}`, message: 'From .env', dismissible: true, autoDestroyTime: 3000 });
+			close();
+		};
+
+		form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+		form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
+		paintGroupKind();
+		if (initialText) { input.value = initialText; sync(); }
+		else paintGo();
+		input.focus();
 	}
 
 	/**

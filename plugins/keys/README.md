@@ -17,7 +17,11 @@ The collection has the fields **Value** (text), **Username** (text), **Note** (t
 
 ## Adding a key
 
-**Add key** (or `Keys: add key` from the command palette) asks for a name, the value (typed as dots, the eye shows it), an optional username and the kind. The kind is guessed from what you type until you choose one: `re_…` and `apikey_…` are API keys, `github_pat_…` is a token, a label with "password" or "şifre" is a password. A value already saved is not added twice. Cmd/Ctrl+Enter adds.
+**Add key** (or `Keys: add key` from the command palette) asks for a name, the value (typed as dots, the eye shows it), an optional username and the kind. The kind is guessed from what you type until you choose one: `re_…` and `apikey_…` are API keys, `github_pat_…` is a token, a label with "password" or "şifre" is a password. Pasting a single `KEY=VALUE` line fills both Name and Value automatically; pasting several `.env` lines offers to open the `.env` dialog (or saves them together as a multi-row card). A value already saved is not added twice. Cmd/Ctrl+Enter adds.
+
+## Adding from `.env`
+
+**.env** (or `Keys: add from .env` from the command palette) accepts pasted `KEY=VALUE` lines (with optional `export `, quoted values and `#` comments). Each parsed pair is listed with its auto-guessed kind, editable key name and masked value, ready to save either as **Separate keys** (one card per pair) or **One card** (all pairs as labeled rows on a single card, with a copy-all button in its header). Cmd/Ctrl+Enter adds.
 
 ## Importing from a page
 

@@ -44,7 +44,7 @@ function btoKindOf(el) {
 function btoDetectDark() {
 	const root = document.documentElement;
 	if (root.classList.contains('basic-dark') || root.classList.contains('is-dark')) return true;
-	if (root.classList.contains('basic-light')) return false;
+	if (root.classList.contains('basic-light') || root.classList.contains('is-light')) return false;
 	const dt = (root.getAttribute('data-theme') || '').toLowerCase();
 	if (dt.includes('light')) return false;
 	if (dt.includes('dark')) return true;

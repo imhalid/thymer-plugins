@@ -31,7 +31,7 @@ class SsbController {
 		if (!this.sb) return;
 		this.collapsed = this.sb.classList.contains('sidebar-collapsed');
 		this.lastW = this.collapsed ? 0 : parseFloat(this.sb.style.width) || this.sb.getBoundingClientRect().width;
-		this.mo.observe(this.sb, { attributes: true, childList: true, subtree: true, characterData: true });
+		this.mo.observe(this.sb, { attributes: true, attributeOldValue: true, childList: true, subtree: true, characterData: true });
 		this.sb.addEventListener('scroll', this.onScroll, true);
 		this.takeSnap();
 	}
@@ -50,10 +50,10 @@ class SsbController {
 		}
 		// The width Thymer has set inline (a drag changes it too): where the next toggle moves from.
 		if (!this.anim && !collapsed) this.lastW = parseFloat(this.sb.style.width) || this.lastW;
-		// Our own class changes do not need a new copy.
-		// Nor does Mascot placing its workspace row over its card, which it does on every frame.
-		if (recs.every((r) => r.type === 'attributes' && r.attributeName !== 'class'
-			&& (r.target === this.sb || r.target.classList?.contains('ach-hosted')))) return;
+		// Our own changes do not need a new copy, nor does Mascot placing its workspace row over its card; and an attribute
+		// set to the value it had already is reported too, but nothing changed.
+		if (recs.every((r) => r.type === 'attributes' && (r.oldValue === r.target.getAttribute(r.attributeName) || (r.attributeName !== 'class'
+			&& (r.target === this.sb || r.target.classList?.contains('ach-hosted')))))) return;
 		this.queueSnap();
 	}
 

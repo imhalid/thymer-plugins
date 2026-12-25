@@ -244,13 +244,23 @@ class Plugin extends AppPlugin {
 		this.helloT = setTimeout(() => { if (this.mascot && !inFocusMode()) this.mascot.celebrate(performance.now()); }, 900);
 		this.layout();
 		// the card grows as it fills in and when the sidebar is resized: keep the room made for it right
-		if (window.ResizeObserver) { this.ro = new ResizeObserver(() => this.layout()); this.ro.observe(w); const sb = document.querySelector('.panels-grid-sidebar > .sidebar'); if (sb) this.ro.observe(sb); }
+		if (window.ResizeObserver) { this.ro = new ResizeObserver(() => { this.moving = performance.now() + 300; this.layout(); }); this.ro.observe(w); }
+		this.watchSidebar();
+		const onResize = () => { this.moving = performance.now() + 300; };
+		window.addEventListener('resize', onResize);
+		this.stopResize = () => window.removeEventListener('resize', onResize);
 		const loop = (now) => {
 			this.raf = requestAnimationFrame(loop);
-			if (document.hidden || now - (this.lastFrame || 0) < 33) return;   // about 30 frames a second, none in the background
+			// About 30 frames a second while there is something to follow, half that when nothing is going on, fewer while it dozes
+			// or another app has the focus, none in the background.
+			const m = this.mascot, busy = now - this.lastActive < 3000 || !!m?.hop || !!m?.hover;
+			if (document.hidden || now - (this.lastFrame || 0) < (this.asleep || !document.hasFocus() ? 95 : busy ? 33 : 62)) return;
 			this.lastFrame = now;
 			const typing = Math.max(0, 1 - (performance.now() - this.lastType) / 1500);
-			this.layout();
+			// Its place is worked out again only while the sidebar moves or has just changed, and twice a second in case
+			// something moved it unseen: measuring on every frame made the browser lay the page out over and over.
+			if (!this.sb?.isConnected) this.watchSidebar();
+			if (now < this.moving || this.sb?.style.getPropertyValue('--ssb-w') || now - (this.lastLayout || 0) > 500) { this.lastLayout = now; this.layout(); }
 			if (inFocusMode()) return;   // out of sight: nothing to draw
 			if (this.pointer && this.mascot) {   // it looks at the pointer
 				const r = this.widget.querySelector('.ach-por').getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height * 0.4;
@@ -270,9 +280,25 @@ class Plugin extends AppPlugin {
 		this.mascot?.destroy(); this.mascot = null;
 		this.widget?.remove(); this.widget = null;
 		this.ro?.disconnect(); this.ro = null;
+		this.sbMo?.disconnect(); this.sbMo = null; this.sb = null;
+		this.stopResize?.(); this.stopResize = null;
 		this.takeOver(null, false);   // give the rows back
 		this.native = {};
 		this.padStyle?.remove(); this.padStyle = null; this.pad = undefined;
+	}
+
+	/** Follows the sidebar Thymer has now: when its rows or its state change, the card's place is worked out again for a moment. */
+	watchSidebar() {
+		const sb = document.querySelector('.panels-grid-sidebar:not(.ssb-ghost) > .sidebar');
+		if (sb === this.sb) return;
+		if (this.sb) this.ro?.unobserve(this.sb);
+		this.sbMo?.disconnect();
+		this.sb = sb;
+		if (!sb) return;
+		this.sbMo = new MutationObserver(() => { this.moving = performance.now() + 300; });
+		this.sbMo.observe(sb, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+		this.ro?.observe(sb);
+		this.moving = performance.now() + 300;
 	}
 
 	toggleWidget() {
@@ -336,7 +362,6 @@ class Plugin extends AppPlugin {
 	 * hidden by an attribute, and the workspace row is positioned over the plate's slot.
 	 */
 	takeOver(sb, on) {
-		
 		const top = document.querySelector('.panels-grid-sidebar > .sidebar .sidebar--top');
 		const all = top ? [...top.querySelectorAll('.sidebar-item')] : [];
 		const label = (e) => (e.querySelector('.sidebar-item-label')?.textContent || '').trim().toLowerCase();
@@ -346,14 +371,15 @@ class Plugin extends AppPlugin {
 		if (!n.jump || !n.jump.isConnected) n.jump = find(/^jump to$/);
 		if (!n.tasks || !n.tasks.isConnected) n.tasks = find(/^tasks$/);
 		if (!n.host || !n.host.isConnected) n.host = all.find((e) => e !== n.search && e !== n.jump && !/^(quick add|tasks)$/.test(label(e)) && e.getBoundingClientRect().height > 0) || n.host;
-		for (const el of [n.search, n.jump]) if (el) { if (on) el.setAttribute('data-ach-hide', ''); else el.removeAttribute('data-ach-hide'); }
+		for (const el of [n.search, n.jump]) if (el && el.hasAttribute('data-ach-hide') !== !!on) el.toggleAttribute('data-ach-hide', !!on);
 		const host = n.host, slot = this.widget && this.widget.querySelector('.ach-slot');
 		if (host && host.isConnected) {
 			if (on && slot) {
+				// only what has changed is written: setting even the same value again wakes everything that watches the sidebar
 				const r = slot.getBoundingClientRect();
-				host.classList.add('ach-hosted');
-				host.style.left = r.left + 'px'; host.style.top = r.top + 'px'; host.style.width = r.width + 'px';
-			} else { host.classList.remove('ach-hosted'); host.style.left = host.style.top = host.style.width = ''; }
+				if (!host.classList.contains('ach-hosted')) host.classList.add('ach-hosted');
+				for (const k of ['left', 'top', 'width']) if (!(Math.abs(parseFloat(host.style[k]) - r[k]) < 0.01)) host.style[k] = r[k] + 'px';
+			} else if (host.classList.contains('ach-hosted')) { host.classList.remove('ach-hosted'); host.style.left = host.style.top = host.style.width = ''; }
 		}
 	}
 

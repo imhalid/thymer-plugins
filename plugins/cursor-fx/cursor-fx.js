@@ -346,7 +346,7 @@ class Plugin extends AppPlugin {
 		const cap = { capture: true, passive: true };
 		listen(document, 'pointerdown', (e) => { if (e.button === 0 && e.pointerType !== 'touch') this.click(e.clientX, e.clientY); }, cap);
 		listen(document, 'pointermove', (e) => { if (e.pointerType !== 'touch') this.move(e.clientX, e.clientY); }, cap);
-		listen(document.documentElement, 'pointerleave', () => { this.pointer = null; }, cap);
+		listen(document.documentElement, 'pointerleave', (e) => { if (e.target === document.documentElement) this.pointer = null; }, cap);   // leaving the window, not each element on the way
 		listen(window, 'blur', () => { this.pointer = null; });
 		const theme = new MutationObserver(() => { this.dark = isDarkTheme(); });
 		theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });

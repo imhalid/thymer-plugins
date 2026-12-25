@@ -9,10 +9,19 @@
  *
  * The widgets are put inside the line's own element, never between the editor's rows, and every pass is idempotent (a pass over a
  * note that is already drawn changes nothing), so it can run whenever the editor changes.
+ *
+ * Lines being typed are left as they are: a table, callout or diagram typed by hand is drawn once the caret has left it.
  */
 
 const MERMAID_SRC = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js';
-const MERMAID_START = /^\s*(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(-v2)?|erDiagram|gantt|pie|journey|mindmap|timeline|gitGraph|quadrantChart|requirementDiagram|C4Context|sankey-beta|xychart-beta|block-beta)\b/;
+// A diagram's first line is its type alone or with what mermaid allows after it ("graph TD", "pie title Pets"), so that code
+// which only starts with the same word ("graph = {}", "timeline.play()") is left as code; something has to follow it, too.
+const MERMAID_START = new RegExp('^\\s*(?:' + [
+	'(?:flowchart(?:-elk)?|graph)(?:[ \\t]+(?:TB|TD|BT|RL|LR))?',
+	'(?:sequenceDiagram|classDiagram(?:-v2)?|stateDiagram(?:-v2)?|erDiagram|gantt|journey|mindmap|quadrantChart|requirementDiagram|C4Context|sankey-beta|block-beta)(?:[ \\t]+title\\b.*)?',
+	'pie(?:[ \\t]+showData)?(?:[ \\t]+title\\b.*)?', 'timeline(?:[ \\t]+(?:LR|TD|title\\b.*))?', 'xychart-beta(?:[ \\t]+horizontal)?',
+	'gitGraph(?:[ \\t]+(?:LR|TB|BT))?[ \\t]*:?',
+].join('|') + ')[ \\t]*(?:;|%%.*)?[ \\t]*(?:\\n|(?<=;))\\s*\\S');
 
 const ROW = /^\s*\|.*\|\s*$/;
 const SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
@@ -58,6 +67,23 @@ function tableToCsv(table) {
 }
 
 const lineText = (li) => (li.querySelector(':scope > .line-div') || li).textContent;
+
+/** The editor row Thymer's caret is on: the row under the caret's middle; null when no caret is drawn. */
+function caretRow() {
+	let caret = null, best = -1;
+	for (const n of document.querySelectorAll('div.listview-caret-self')) {
+		if (n.classList.contains('caret-inactive') || !(n.getBoundingClientRect().height > 0.5) || !n.closest('listview-editor')) continue;
+		const score = n.closest('.panel.focused-panel, .panel.has-focus') ? 1 : 0;
+		if (score > best) { best = score; caret = n; }
+	}
+	if (!caret) return null;
+	const b = caret.getBoundingClientRect(), y = b.top + b.height / 2;
+	for (const row of [...caret.closest('listview-editor').querySelectorAll('.listitem[data-guid]')].reverse()) {
+		const r = row.querySelector(':scope > .line-div')?.getBoundingClientRect();
+		if (r && r.height > 0 && y >= r.top - 2 && y <= r.bottom + 2) return row;
+	}
+	return null;
+}
 
 /** One line's spans -> one list of nodes per cell, split at the pipes in its plain text. */
 function splitLine(li) {
@@ -136,6 +162,7 @@ function buildTable(rows) {
 class Plugin extends AppPlugin {
 	mermaid = null;
 	mermaidLoading = null;
+	typed = new Set();       // guids of lines typed in, until the caret has left what they are part of
 	shown = new Set();       // guids of a table's first line / a code block / a callout whose source the user chose to see
 	seq = 0;
 	raf = 0;
@@ -145,19 +172,40 @@ class Plugin extends AppPlugin {
 	queue = null;
 
 	onLoad() {
-		this.observer = new MutationObserver((muts) => {
-			if (muts.every((m) => m.target.closest && m.target.closest('.mf-widget, .mf-lightbox'))) return;
-			this.schedule();
-		});
+		// Only what changes the text of a page matters: not the caret and the selection, which Thymer moves with every key, nor
+		// the sidebar, the menus or our own drawings.
+		const EDITOR = '.listview-items, .block-container-div';
+		const matters = (m) => {
+			const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+			if (!el || el.closest('.mf-widget, .mf-lightbox, .listview-carets, .listview-selections')) return false;
+			if (el.closest(EDITOR)) return [...m.addedNodes, ...m.removedNodes].some((n) => !n.classList?.contains('mf-widget')) || m.type === 'characterData';
+			return [...m.addedNodes].some((n) => n.nodeType === 1 && (n.matches(EDITOR) || n.querySelector(EDITOR)));
+		};
+		this.observer = new MutationObserver((muts) => { if (muts.some(matters)) this.schedule(); });
 		this.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 		let themeTimer = 0;
 		this.themeMo = new MutationObserver(() => { clearTimeout(themeTimer); themeTimer = setTimeout(() => this.schedule(), 40); });
 		this.themeMo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
+		// What is being typed is noted by the line the caret is on; when the caret has left it, it can be drawn.
+		this.onInput = () => {
+			const guid = caretRow()?.dataset.guid;
+			if (guid) this.typed.add(guid);
+		};
+		this.onCaret = () => {
+			if (!this.typed.size) return;
+			clearTimeout(this.caretTimer);
+			this.caretTimer = setTimeout(() => this.schedule(), 60);   // Thymer moves its caret a moment after the event
+		};
+		document.addEventListener('input', this.onInput, true);
+		for (const type of ['keyup', 'mouseup', 'focusin']) document.addEventListener(type, this.onCaret, true);
 		this.schedule();
 	}
 
 	onUnload() {
 		cancelAnimationFrame(this.raf);
+		clearTimeout(this.caretTimer);
+		document.removeEventListener('input', this.onInput, true);
+		for (const type of ['keyup', 'mouseup', 'focusin']) document.removeEventListener(type, this.onCaret, true);
 		if (this.observer) this.observer.disconnect();
 		if (this.themeMo) this.themeMo.disconnect();
 		this.closeLightbox();
@@ -172,9 +220,47 @@ class Plugin extends AppPlugin {
 	}
 
 	pass() {
+		this.caret = this.typed.size ? caretRow() : null;
+		this.live = new Set();       // the tables and callouts, and the lines under them, that this pass found
+		// the lines of the page, list by list, with their text: read once for tables and callouts both; not what is in a code block
+		const parents = new Set();
+		document.querySelectorAll('.listview-items .listitem-text, .listview-items .listitem-quote').forEach((li) => parents.add(li.parentElement));
+		this.lists = [...parents].filter((p) => !p.closest('.block-container-div')).map((p) => {
+			const sibs = [...p.children].filter((e) => e.classList.contains('listitem'));
+			return { sibs, texts: sibs.map(lineText) };
+		});
 		try { this.tables(); } catch (e) { console.warn('Markdown Fix: tables', e); }
 		try { this.callouts(); } catch (e) { console.warn('Markdown Fix: callouts', e); }
 		try { this.diagrams(); } catch (e) { console.warn('Markdown Fix: diagrams', e); }
+		// a drawing whose lines have gone, or are something else now, goes with them, and no line stays hidden without one
+		document.querySelectorAll('.mf-table, .mf-callout').forEach((w) => { if (!this.live.has(w)) w.remove(); });
+		document.querySelectorAll('.listitem.mf-src').forEach((r) => { if (!this.live.has(r)) r.classList.remove('mf-src'); });
+		// lines typed in count only while the caret is on what they are part of
+		if (this.caret) for (const guid of this.typed) if (guid !== this.caret.dataset.guid && !this.editing?.has(guid)) this.typed.delete(guid);
+		this.editing = this.lists = null;
+	}
+
+	/**
+	 * Whether these lines are being typed: one of them was typed in and the caret is still on them, or on the line under them,
+	 * where the next row goes. While no caret is drawn (another window has the focus) it stays as it was.
+	 */
+	isTyped(rows) {
+		if (!rows.some((r) => this.typed.has(r.dataset.guid))) return false;
+		if (this.caret && !rows.includes(this.caret)) {
+			let next = rows[rows.length - 1].nextElementSibling;
+			while (next && !next.classList.contains('listitem')) next = next.nextElementSibling;
+			if (next !== this.caret || !/^\s*(?:[|>].*)?$/.test(lineText(next))) return false;
+		}
+		this.editing ||= new Set();
+		for (const r of [...rows, this.caret]) if (r) this.editing.add(r.dataset.guid);
+		return true;
+	}
+
+	/** Marks a drawing and its lines as found by this pass, and shows one or the other. */
+	keep(w, rows, show) {
+		this.live.add(w);
+		for (const r of rows) { this.live.add(r); r.classList.toggle('mf-src', !show); }   // the first row hides its own line; the widget is its child
+		w.classList.toggle('mf-off', show);
 	}
 
 	actionBtn(label, title, onClick) {
@@ -222,34 +308,26 @@ class Plugin extends AppPlugin {
 	// ---- callouts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) -------------------------------------------------
 
 	callouts() {
-		const lists = new Set();
-		document.querySelectorAll('.listview-items .listitem-quote, .listview-items .listitem-text').forEach((li) => {
-			if (!li.closest('.block-container-div')) lists.add(li.parentElement);
-		});
-		for (const parent of lists) {
-			const sibs = [...parent.children].filter((e) => e.classList.contains('listitem'));
+		for (const { sibs, texts } of this.lists) {
 			for (let i = 0; i < sibs.length; i++) {
 				const li = sibs[i];
 				const isQ = li.classList.contains('listitem-quote');
-				const txt = lineText(li);
+				const txt = texts[i];
 				const m = txt.match(CALLOUT_HEAD);
 				if (!m) continue;
 				if (!isQ && !/^\s*>/.test(txt)) continue;   // plain text needs leading "> " to trigger callout
 				let j = i + 1;
 				while (j < sibs.length) {
-					const nxt = sibs[j], nt = lineText(nxt);
+					const nxt = sibs[j], nt = texts[j];
 					if (isQ && nxt.classList.contains('listitem-quote') && !CALLOUT_HEAD.test(nt)) j++;
 					else if (!isQ && nxt.classList.contains('listitem-text') && /^\s*>/.test(nt) && !CALLOUT_HEAD.test(nt)) j++;
 					else break;
 				}
-				this.callout(sibs.slice(i, j), m[1].toLowerCase(), m[2].trim(), isQ);
+				const rows = sibs.slice(i, j);
+				if (!this.isTyped(rows)) this.callout(rows, m[1].toLowerCase(), m[2].trim(), isQ);
 				i = j - 1;
 			}
 		}
-		document.querySelectorAll('.mf-callout').forEach((w) => {
-			const first = w.parentElement;
-			if (!first || !first.classList.contains('listitem') || !CALLOUT_HEAD.test(lineText(first))) w.remove();
-		});
 	}
 
 	callout(rows, kind, customTitle, isQuote) {
@@ -257,11 +335,7 @@ class Plugin extends AppPlugin {
 		const guid = first.dataset.guid || key.slice(0, 32);
 		const show = this.shown.has(guid);
 		let w = first.querySelector(':scope > .mf-callout');
-		if (w && w.dataset.mf === key) {
-			rows.forEach((r) => r.classList.toggle('mf-src', !show));
-			w.classList.toggle('mf-off', show);
-			return;
-		}
+		if (w && w.dataset.mf === key) { this.keep(w, rows, show); return; }
 		if (w) w.remove();
 		const meta = CALLOUT_META[kind] || CALLOUT_META.note;
 		w = document.createElement('div');
@@ -288,31 +362,23 @@ class Plugin extends AppPlugin {
 		if (body.childNodes.length) w.append(body);
 		w.append(bar);
 		first.insertBefore(w, first.firstChild);
-		rows.forEach((r) => r.classList.add('mf-src'));
-		w.classList.toggle('mf-off', show);
+		this.keep(w, rows, show);
 	}
 
 	// ---- tables -------------------------------------------------------------------------------------------------------------
 
 	tables() {
-		const lists = new Set();
-		document.querySelectorAll('.listview-items .listitem-text').forEach((li) => { if (!li.closest('.block-container-div')) lists.add(li.parentElement); });
-		for (const parent of lists) {
-			const sibs = [...parent.children].filter((e) => e.classList.contains('listitem'));
+		for (const { sibs, texts } of this.lists) {
 			for (let i = 0; i < sibs.length; i++) {
 				const li = sibs[i];
-				if (!li.classList.contains('listitem-text') || !ROW.test(lineText(li)) || !sibs[i + 1] || !sibs[i + 1].classList.contains('listitem-text') || !SEP.test(lineText(sibs[i + 1]))) continue;
+				if (!li.classList.contains('listitem-text') || !ROW.test(texts[i]) || !sibs[i + 1] || !sibs[i + 1].classList.contains('listitem-text') || !SEP.test(texts[i + 1])) continue;
 				let j = i + 2;
-				while (j < sibs.length && sibs[j].classList.contains('listitem-text') && ROW.test(lineText(sibs[j]))) j++;
-				this.table(sibs.slice(i, j));
+				while (j < sibs.length && sibs[j].classList.contains('listitem-text') && ROW.test(texts[j])) j++;
+				const rows = sibs.slice(i, j);
+				if (!this.isTyped(rows)) this.table(rows);
 				i = j - 1;
 			}
 		}
-		// a widget whose lines have gone (edited into something else) goes with them
-		document.querySelectorAll('.mf-table').forEach((w) => {
-			const first = w.parentElement;
-			if (!first || !first.classList.contains('listitem') || !ROW.test(lineText(first))) w.remove();
-		});
 	}
 
 	table(rows) {
@@ -320,11 +386,7 @@ class Plugin extends AppPlugin {
 		const guid = first.dataset.guid;
 		const show = this.shown.has(guid);
 		let w = first.querySelector(':scope > .mf-table');
-		if (w && w.dataset.mf === key) {
-			rows.forEach((r) => r.classList.toggle('mf-src', !show));       // the first row hides its own line; the widget is its child
-			w.classList.toggle('mf-off', show);
-			return;
-		}
+		if (w && w.dataset.mf === key) { this.keep(w, rows, show); return; }
 		if (w) w.remove();
 		w = document.createElement('div');
 		w.className = 'mf-widget mf-table';
@@ -341,8 +403,7 @@ class Plugin extends AppPlugin {
 		bar.appendChild(this.toggle(guid));
 		w.appendChild(bar);
 		first.insertBefore(w, first.firstChild);
-		rows.forEach((r) => r.classList.add('mf-src'));
-		w.classList.toggle('mf-off', show);
+		this.keep(w, rows, show);
 	}
 
 	toggle(guid) {
@@ -373,7 +434,7 @@ class Plugin extends AppPlugin {
 			const lines = [...blk.querySelectorAll(':scope > .block-content > .listitem')];
 			const src = lines.map((l) => lineText(l)).join('\n');
 			let w = blk.querySelector(':scope > .mf-diagram');
-			if (!lines.length || !MERMAID_START.test(src)) { if (w) { w.remove(); blk.classList.remove('mf-src'); } return; }
+			if (!lines.length || !MERMAID_START.test(src) || this.isTyped(lines)) { w?.remove(); blk.classList.remove('mf-src'); return; }
 			const guid = blk.getAttribute('dbg-guid') || '';
 			const show = this.shown.has(guid);
 			if (w && w.dataset.mf === src + (this.isDark() ? 'd' : 'l')) {
@@ -381,6 +442,7 @@ class Plugin extends AppPlugin {
 				return;
 			}
 			if (!w) {
+				blk.classList.remove('mf-src');   // Thymer may have drawn the block anew without the diagram that was in it
 				w = document.createElement('div');
 				w.className = 'mf-widget mf-diagram';
 				w.contentEditable = 'false';

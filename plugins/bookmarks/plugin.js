@@ -24,6 +24,7 @@
 const VIEW = 'Bookmarks';
 const FIELD = { url: 'URL', description: 'Description', category: 'Category', title: 'Title' };
 const ENUM = ['red', 'orange', 'green', 'cyan', 'blue', 'purple', 'pink', 'fuchsia', 'rose', 'stone', 'teal', 'sky', 'indigo', 'zinc', 'yellow'];
+const OTHER_CHIP = '-other';   // the chosen chip when it is Other's, which has no id ('' is All)
 const OTHER = { id: '', label: 'Other', icon: 'ti-bookmark', color: '13' };   // records without a category
 const READ_MS = 8000;   // reading a pasted link gives up after this long
 const JEV_MS = 10000;
@@ -35,6 +36,7 @@ const JEV = {
 	model: 'jev-latest',
 	storageKey: 'bm:jev-api-key',
 	endpointKey: 'bm:jev-endpoint',
+	relayKey: 'bm:jev-relay',   // '1' once the local relay was found to have a key of its own
 	thresholds: { fitYes: 0.7, fitNo: 0.3 },
 	categoryCriteria: {
 		components: 'Reusable UI component libraries, design systems, widget kits, or React/CSS/HTML interface building blocks (not standalone generators or pure visual shaders).',
@@ -277,10 +279,32 @@ class Plugin extends CollectionPlugin {
 		return (typeof cfg === 'string' && cfg.trim()) || JEV.endpoint;
 	}
 
+	/** Whether links can be sent to Jev: with a key kept here, or through a relay that has its own (TYPESAFE_API_KEY). */
+	jevOn() {
+		if (this.jevApiKey()) return true;
+		try { return localStorage.getItem(JEV.relayKey) === '1'; } catch { return false; }
+	}
+
+	/** Asks the relay on this computer whether it has a key of its own; only when Jev was asked for by hand, never unasked. */
+	async findRelay() {
+		const endpoint = this.jevEndpoint();
+		let has = false;
+		try {
+			if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(endpoint).hostname)) return false;
+			const res = await fetch(endpoint, { signal: AbortSignal.timeout(1500) });
+			has = res.ok && (await res.json())?.key === true;
+		} catch { /* not running */ }
+		this.keepRelay(has);
+		return has;
+	}
+	keepRelay(on) {
+		try { if (on) localStorage.setItem(JEV.relayKey, '1'); else localStorage.removeItem(JEV.relayKey); } catch { /* private window */ }
+	}
+
 	/** Calls TypeSafe Jev (Choice + companion Noul) via local CORS proxy and maps probabilities in code. */
 	async classifyWithJev({ url, title, description }, cats) {
 		const apiKey = this.jevApiKey();
-		if (!apiKey) return { skipped: true };
+		if (!apiKey && !this.jevOn()) return { skipped: true };
 		const custom = this.getConfiguration()?.custom || {};
 		const endpoint = this.jevEndpoint();
 		const model = (typeof custom.jevModel === 'string' && custom.jevModel.trim()) || JEV.model;
@@ -289,13 +313,14 @@ class Plugin extends CollectionPlugin {
 		try {
 			const res = await fetch(endpoint, {
 				method: 'POST',
-				headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+				headers: { ...(apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {}), 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload),
 				signal: AbortSignal.timeout(JEV_MS),
 			});
 			if (!res.ok) {
 				let detail = '';
 				try { const j = await res.json(); detail = typeof j?.detail === 'string' ? j.detail : JSON.stringify(j?.detail || ''); } catch { /* ignore */ }
+				if (!apiKey && res.status === 401) this.keepRelay(false);      // started without its key this time
 				const msg = res.status === 401 || res.status === 403
 					? `Jev API key rejected (${res.status})`
 					: res.status === 429
@@ -315,7 +340,7 @@ class Plugin extends CollectionPlugin {
 	}
 
 	/** Small dialog to store or clear the TypeSafe Jev API key in localStorage on this device. */
-	openJevKeyDialog(onDone = null) {
+	openJevKeyDialog(onDone = null) {   // onDone: called when the user leaves it, whichever way
 		const prevDialog = this.dialog;
 		if (prevDialog) prevDialog.close(true);
 		const opener = document.activeElement;
@@ -343,24 +368,23 @@ class Plugin extends CollectionPlugin {
 			else { overlay.classList.add('out'); setTimeout(() => overlay.remove(), 140); }
 			if (opener?.isConnected && opener.focus) opener.focus();
 		};
-		const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
-		overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+		const leave = () => { if (this.dialog?.overlay !== overlay) return; close(); onDone?.(); };
+		const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leave(); } };
+		overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) leave(); });
 		for (const type of ['keydown', 'keyup', 'keypress']) overlay.addEventListener(type, (e) => e.stopPropagation());
-		overlay.querySelector('.bm-dlg-x').addEventListener('click', () => close());
-		overlay.querySelector('.bm-key-cancel').addEventListener('click', () => close());
+		overlay.querySelector('.bm-dlg-x').addEventListener('click', leave);
+		overlay.querySelector('.bm-key-cancel').addEventListener('click', leave);
 		overlay.querySelector('.bm-key-clear')?.addEventListener('click', () => {
 			this.setJevApiKey('');
 			this.ui.addToaster({ title: 'Jev API key cleared', dismissible: true, autoDestroyTime: 2000 });
-			close();
-			onDone?.(false);
+			leave();
 		});
 		overlay.querySelector('form').addEventListener('submit', (e) => {
 			e.preventDefault();
 			const val = input.value.trim();
 			this.setJevApiKey(val);
 			this.ui.addToaster({ title: val ? 'Jev API key saved' : 'Jev API key cleared', dismissible: true, autoDestroyTime: 2200 });
-			close();
-			onDone?.(!!val);
+			leave();
 		});
 
 		const css = getComputedStyle(document.body);
@@ -374,7 +398,7 @@ class Plugin extends CollectionPlugin {
 
 	/** Classifies all bookmarks currently without a category (Other) using Jev. */
 	async autoCategorizeUncategorized() {
-		if (!this.jevApiKey()) {
+		if (!this.jevOn() && !(await this.findRelay())) {
 			this.ui.addToaster({ title: 'Set your Jev API key first', message: 'Opening API key dialog…', dismissible: true, autoDestroyTime: 2500 });
 			this.openJevKeyDialog();
 			return;
@@ -473,7 +497,13 @@ class Plugin extends CollectionPlugin {
 		const state = { category: this.category, records: [] };
 		let root, chips, groups;
 
-		const matches = (r) => !state.category || r.category === state.category;
+		// the section a card is in: its category, or Other when it has none (or one that is no longer there)
+		const groupOf = (r, cats) => (cats.some((c) => c.id && c.id === r.category) ? r.category : '');
+		const matches = (r, cats) => !state.category || (groupOf(r, cats) || OTHER_CHIP) === state.category;
+		const keepChip = () => {      // back to All when the last card of the chosen chip has gone
+			const cats = this.categories();
+			if (state.category && !state.records.some((r) => matches(r, cats))) state.category = this.category = '';
+		};
 
 		const read = (record) => {
 			const url = record.text(FIELD.url) || '';
@@ -487,10 +517,10 @@ class Plugin extends CollectionPlugin {
 		};
 
 		const renderChips = (cats, showAllForDrag = false) => {
-			const count = (id) => state.records.filter((r) => r.category === id).length;
+			const count = (id) => state.records.filter((r) => groupOf(r, cats) === id).length;
 			const visibleCats = showAllForDrag ? cats : cats.filter((c) => count(c.id));
 			chips.innerHTML = `<button class="bm-chip${state.category ? '' : ' on'}" data-cat="" data-all="1">All <span>${state.records.length}</span></button>` +
-				visibleCats.map((c) => `<button class="bm-chip${state.category === c.id ? ' on' : ''}${!count(c.id) ? ' empty-drop' : ''}" data-cat="${esc(c.id)}" style="${colorVars(c.color)}">` +
+				visibleCats.map((c) => `<button class="bm-chip${state.category === (c.id || OTHER_CHIP) ? ' on' : ''}${!count(c.id) ? ' empty-drop' : ''}" data-cat="${esc(c.id)}" style="${colorVars(c.color)}">` +
 					`<i class="ti ${esc(c.icon)}"></i>${esc(c.label)} <span>${count(c.id)}</span></button>`).join('');
 		};
 
@@ -556,14 +586,14 @@ class Plugin extends CollectionPlugin {
 		const renderGroups = () => {
 			const cats = this.categories();
 			renderChips(cats, false);
-			const shown = state.records.filter(matches);
+			const shown = state.records.filter((r) => matches(r, cats));
 			groups.replaceChildren();
 			if (!shown.length) {
 				groups.innerHTML = `<div class="bm-empty">${state.records.length ? 'Nothing matches.' : 'No bookmarks yet. Paste a link above.'}</div>`;
 				return;
 			}
 			for (const cat of cats) {
-				const inCat = shown.filter((r) => r.category === cat.id || (!cat.id && !cats.some((c) => c.id && c.id === r.category)));
+				const inCat = shown.filter((r) => groupOf(r, cats) === cat.id);
 				if (!inCat.length) continue;
 				const section = document.createElement('section');
 				section.className = 'bm-group';
@@ -590,7 +620,7 @@ class Plugin extends CollectionPlugin {
 				return;
 			}
 			r.category = cat.id;
-			if (state.category && !state.records.some((x) => x.category === state.category)) state.category = this.category = '';
+			keepChip();
 			renderGroups();
 			this.ui.addToaster({ title: `Moved to ${cat.label}`, message: r.name, dismissible: true, autoDestroyTime: 2000 });
 		};
@@ -619,14 +649,14 @@ class Plugin extends CollectionPlugin {
 				item: r,
 				onSaved: (updated) => {
 					Object.assign(r, updated);
-					if (state.category && !state.records.some((x) => x.category === state.category)) state.category = this.category = '';
+					keepChip();
 					renderGroups();
 				},
 			});
 		};
 
 		// the cards are drawn again only when a record has changed (the first onRefresh brings what onLoad drew)
-		let drawn = '';
+		let drawn = null;
 		const show = (records) => {
 			const sig = records.map((r) => r.guid + ':' + (r.getUpdatedAt()?.getTime() ?? '')).join(',');
 			if (sig === drawn) return;
@@ -643,7 +673,7 @@ class Plugin extends CollectionPlugin {
 			this.confirmDelete(r, () => {
 				state.records = state.records.filter((x) => x.guid !== guid);
 				this.lastRecords = this.lastRecords.filter((x) => x.guid !== guid);
-				if (state.category && !state.records.some((x) => x.category === state.category)) state.category = this.category = '';   // its chip is gone
+				keepChip();
 				renderGroups();
 			});
 		};
@@ -669,7 +699,8 @@ class Plugin extends CollectionPlugin {
 				chips.addEventListener('click', (e) => {
 					const chip = e.target.closest('.bm-chip');
 					if (!chip) return;
-					state.category = this.category = state.category === chip.dataset.cat ? '' : chip.dataset.cat;
+					const want = chip.dataset.all ? '' : chip.dataset.cat || OTHER_CHIP;
+					state.category = this.category = state.category === want ? '' : want;
 					renderGroups();
 				});
 				groups.addEventListener('click', (e) => {
@@ -796,22 +827,23 @@ class Plugin extends CollectionPlugin {
 	 * Unified Add / Edit bookmark dialog: link with live CORS-resilient metadata fetch & thumbnail preview,
 	 * editable title & description, and category tiles with automatic category suggestion.
 	 */
-	openBookmarkDialog({ mode = 'add', category = '', item = null, onSaved = null } = {}) {
+	openBookmarkDialog({ mode = 'add', category = '', item = null, onSaved = null, draft = null } = {}) {   // draft: what was in it, when it comes back
 		if (this.dialog) { this.dialog.focus(); return; }
 		const isEdit = mode === 'edit' && !!item;
 		const esc = (s) => this.ui.htmlEscape(s || '');
 		const cats = this.categories();
 		let chosen = isEdit
 			? (cats.some((c) => c.id === item.category) ? item.category : '')
-			: (cats.some((c) => c.id && c.id === category) ? category : null);
+			: category === OTHER_CHIP ? '' : (cats.some((c) => c.id && c.id === category) ? category : null);
 		let userPickedCat = isEdit || chosen !== null;
 		let suggestedCat = null;
 		let suggestedBadge = 'Auto';
 		let busy = false, fetching = false, shownHost = '', fetchSeq = 0, fetchTimer = 0;
 		let fetchedMeta = null;   // { url, title, description, image }
+		let fromClipboard = false;   // the link was filled in from the clipboard and not taken up yet: no server hears of it until it is
 		let titleDirty = isEdit, descDirty = isEdit;
 		const opener = document.activeElement;
-		const hasJev = !!this.jevApiKey();
+		const hasJev = this.jevOn();
 
 		const overlay = document.createElement('div');
 		overlay.className = 'bm-overlay';
@@ -881,6 +913,12 @@ class Plugin extends CollectionPlugin {
 					: cat ? `Add to ${cat.label}` : 'Add bookmark';
 		};
 
+		/** Asks for the API key, then this dialog comes back as it was. */
+		const askKey = () => {
+			const kept = { url: input.value, title: titleIn.value, desc: descIn.value, thumb: thumbImg.getAttribute('src'), chosen, userPickedCat, suggestedCat, suggestedBadge, fetchedMeta, fromClipboard, titleDirty, descDirty };
+			this.openJevKeyDialog(() => this.openBookmarkDialog({ mode, category, item, onSaved, draft: kept }));
+		};
+
 		const applyHeuristic = (url, title, desc) => {
 			if (userPickedCat) return;
 			const sug = suggestCategory(url, title, desc, cats);
@@ -891,9 +929,11 @@ class Plugin extends CollectionPlugin {
 		const runJev = async (seq, explicit = false) => {
 			const url = normalizeUrl(input.value);
 			if (!url) { if (explicit) setNote('Paste a link first.', 'warn'); return; }
-			if (!this.jevApiKey()) {
-				if (explicit) this.openJevKeyDialog(() => this.openBookmarkDialog({ mode, category, item, onSaved }));
-				return;
+			if (!this.jevOn()) {
+				if (!explicit) return;
+				const found = await this.findRelay();
+				if (this.dialog?.overlay !== overlay) return;
+				if (!found) { askKey(); return; }
 			}
 			if (!explicit && userPickedCat) return;
 			jevBtn.classList.add('loading');
@@ -935,7 +975,7 @@ class Plugin extends CollectionPlugin {
 			if ((force || !titleDirty) && meta.title) titleIn.value = meta.title;
 			if ((force || !descDirty) && meta.description) descIn.value = meta.description;
 			if (meta.image) setThumb(meta.image);
-			if (this.jevApiKey() && !userPickedCat) {
+			if (this.jevOn() && !userPickedCat) {
 				await runJev(seq, false);
 			} else {
 				applyHeuristic(url, meta.title || titleIn.value, meta.description || descIn.value);
@@ -947,8 +987,17 @@ class Plugin extends CollectionPlugin {
 			clearTimeout(fetchTimer);
 			const url = normalizeUrl(input.value);
 			if (!url || isEdit) return;
-			if (!this.jevApiKey()) applyHeuristic(url, titleIn.value, descIn.value);
+			if (!this.jevOn()) applyHeuristic(url, titleIn.value, descIn.value);
 			fetchTimer = setTimeout(() => runFetch(false), 450);
+		};
+
+		/** The user goes on with the link from the clipboard: from here on it is read like a pasted one. */
+		const takeUp = () => {
+			if (!fromClipboard) return;
+			fromClipboard = false;
+			setNote('');
+			syncUrl();
+			scheduleFetch();
 		};
 
 		// the favicon of the site stands where the link icon is, once the field holds a link
@@ -964,6 +1013,7 @@ class Plugin extends CollectionPlugin {
 		};
 
 		const choose = (t, fromKeys) => {
+			takeUp();
 			chosen = t.dataset.cat;
 			userPickedCat = true;
 			suggestedCat = null;
@@ -1047,12 +1097,12 @@ class Plugin extends CollectionPlugin {
 		form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
 		$('.bm-dlg-x').addEventListener('click', () => close());
 		$('.bm-dlg-cancel').addEventListener('click', () => close());
-		keyBtn.addEventListener('click', () => this.openJevKeyDialog(() => this.openBookmarkDialog({ mode, category, item, onSaved })));
-		jevBtn.addEventListener('click', () => runJev(++fetchSeq, true));
-		refBtn.addEventListener('click', () => runFetch(true));
-		input.addEventListener('input', () => { syncUrl(); setNote(''); scheduleFetch(); });
-		titleIn.addEventListener('input', () => { titleDirty = true; });
-		descIn.addEventListener('input', () => { descDirty = true; });
+		keyBtn.addEventListener('click', askKey);
+		jevBtn.addEventListener('click', () => { takeUp(); runJev(++fetchSeq, true); });
+		refBtn.addEventListener('click', () => { takeUp(); clearTimeout(fetchTimer); runFetch(true); });
+		input.addEventListener('input', () => { fromClipboard = false; syncUrl(); setNote(''); scheduleFetch(); });
+		titleIn.addEventListener('input', () => { titleDirty = true; takeUp(); });
+		descIn.addEventListener('input', () => { descDirty = true; takeUp(); });
 		tilesEl.addEventListener('click', (e) => { const t = e.target.closest('.bm-tile'); if (t) choose(t, false); });
 		tilesEl.addEventListener('keydown', (e) => {
 			const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
@@ -1065,23 +1115,32 @@ class Plugin extends CollectionPlugin {
 		const css = getComputedStyle(document.body);
 		const surface = css.getPropertyValue('--panel-bg-color').trim() || (css.backgroundColor !== 'rgba(0, 0, 0, 0)' ? css.backgroundColor : '');
 		if (surface) overlay.style.setProperty('--bm-surface', surface);
+		if (draft) {
+			input.value = draft.url; titleIn.value = draft.title; descIn.value = draft.desc;
+			({ chosen, userPickedCat, suggestedCat, suggestedBadge, fetchedMeta, fromClipboard, titleDirty, descDirty } = draft);
+		}
 		paint();
-		syncUrl();
-		if (isEdit) this.coverUrl(item.record).then((src) => { if (src && this.dialog?.overlay === overlay) setThumb(src); });
+		if (!fromClipboard) syncUrl();
+		if (fromClipboard) setNote('From your clipboard. Choose a category or press refresh to read the page.');
+		if (draft?.thumb) setThumb(draft.thumb);
+		else if (isEdit) this.coverUrl(item.record).then((src) => { if (src && this.dialog?.overlay === overlay) setThumb(src); });
 		document.addEventListener('keydown', onKey, true);
 		document.body.appendChild(overlay);
 		this.dialog = { overlay, focus: () => (isEdit ? titleIn : input).focus(), close };
 		(isEdit ? titleIn : input).focus();
 
-		if (!isEdit) {
-			// a link on the clipboard is what is usually being saved: filled in, selected, so typing replaces it
+		if (draft && !isEdit && !fromClipboard && !fetchedMeta) scheduleFetch();      // it was still being read
+		if (!isEdit && !draft) {
+			// A link on the clipboard is what is usually being saved: filled in, selected, so typing replaces it. It may also be
+			// there for something else, and private: the page and the metadata service are only asked once it is taken up.
 			navigator.clipboard.readText().then((text) => {
 				const url = normalizeUrl(text);
 				if (!url || input.value || this.dialog?.overlay !== overlay) return;
+				fromClipboard = true;
 				input.value = text.trim();
 				input.select();
-				syncUrl();
-				scheduleFetch();
+				if (!this.jevOn()) applyHeuristic(url, '', '');
+				setNote('From your clipboard. Choose a category or press refresh to read the page.');
 			}).catch(() => { /* no permission, or the window is not focused */ });
 		}
 	}

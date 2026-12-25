@@ -29,7 +29,7 @@
 // What the popover and the commands choose is kept in this device's localStorage and laid over the configuration JSON, which
 // stays the place for defaults (saving the plugin's configuration reloads the plugin, so a click cannot do it).
 const CHOICES_KEY = 'dontspy.choices';
-const DEFAULTS = { style: 'bars', color: null, scope: 'word', typing: 'last', pause: 0, startLocked: false, lockOnBlur: false, altPeek: true };
+const DEFAULTS = { style: 'bars', color: null, scope: 'word', typing: 'last', pause: 0, startLocked: false, lockOnBlur: false, altPeek: false };
 const COLORS = [['#22c05a', 'Green'], ['#22d3ee', 'Cyan'], ['#f5a524', 'Amber'], ['#ef4444', 'Red'], ['#ec4899', 'Pink'], ['#8b5cf6', 'Violet'], ['#f4f4f5', 'White']];
 function loadChoices() {
 	try { return JSON.parse(localStorage.getItem(CHOICES_KEY) || '{}') || {}; } catch (e) { return {}; }
@@ -416,13 +416,17 @@ class Plugin extends AppPlugin {
 				this.setAll(anyUnlocked);
 				this.ui.addToaster?.({ title: 'DontSpy', message: anyUnlocked ? 'Locked all panels' : 'Unlocked all panels', dismissible: true, autoDestroyTime: 1400 });
 			}
-			if (e.key === 'Alt' && this.cfg.altPeek && this.locked.size && !this.peeking) {
-				this.peeking = true;
-				this.refresh();
-			}
+			// Alt is also part of typing (@, # and more on many layouts) and of other apps' shortcuts, so it peeks only when
+			// it is held on its own for a moment.
+			clearTimeout(this.peekTimer);
+			if (e.key === 'Alt' && this.cfg.altPeek && this.locked.size) {
+				if (!this.peeking) this.peekTimer = setTimeout(() => { this.peeking = true; this.refresh(); }, 250);
+			} else if (this.peeking) { this.peeking = false; this.refresh(); }
 		}, cap);
 		listen(document, 'keyup', (e) => {
-			if (e.key === 'Alt' && this.peeking) { this.peeking = false; this.refresh(); }
+			if (e.key !== 'Alt') return;
+			clearTimeout(this.peekTimer);
+			if (this.peeking) { this.peeking = false; this.refresh(); }
 		}, cap);
 		listen(document, 'pointermove', (e) => {
 			if (!this.locked.size || !this.cfg.altPeek) return;
@@ -433,6 +437,7 @@ class Plugin extends AppPlugin {
 			}
 		}, cap);
 		listen(window, 'blur', () => {
+			clearTimeout(this.peekTimer);
 			if (this.peeking) { this.peeking = false; this.refresh(); }
 			if (this.cfg.lockOnBlur) this.setAll(true);
 		});
@@ -476,6 +481,7 @@ class Plugin extends AppPlugin {
 		cancelAnimationFrame(this.watchRaf);
 		this.watching = false;
 		clearTimeout(this.pauseTimer);
+		clearTimeout(this.peekTimer);
 		this.closePop();
 		cancelAnimationFrame(this.pageRaf);
 		this.cleanup.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });

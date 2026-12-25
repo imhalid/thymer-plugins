@@ -56,7 +56,8 @@ What you choose on the lock, the settings page or with the commands is kept per 
   "scope": "word",
   "typing": "last",
   "pause": 0,
-  "startLocked": false
+  "startLocked": false,
+  "altPeek": false
 }
 ```
 
@@ -66,6 +67,7 @@ What you choose on the lock, the settings page or with the commands is kept per 
 - `typing`: `last` (the word being typed shows only its last letter) or `scope` (while typing, the same stays readable as at any other time).
 - `pause`: `0` to stay hidden, or milliseconds after which a paused word shows again (the options offer 3000).
 - `startLocked`: lock every panel as it opens.
+- `altPeek`: `true` lets you hold Alt on its own for a moment to read the hovered line and the line the caret is in. Off unless you turn it on (also in the settings page), since Alt is part of typing on many keyboards and of switching apps.
 
 ## How it works
 

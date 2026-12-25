@@ -32,45 +32,82 @@ const colorVars = (color) => {
 };
 const dots = (v) => '•'.repeat(Math.min(18, Math.max(8, v.length)));
 
-/** Parses one .env line (`KEY=VALUE`, optional `export `, quotes, inline `# comment`); null for comments or non-env lines. */
-const parseEnvLine = (line) => {
+/** Where the quote that opens `raw` closes, or -1 (a backslash escapes the next character in double quotes). */
+const closingQuote = (raw) => {
+	const q = raw[0];
+	for (let i = 1; i < raw.length; i++) {
+		if (q === '"' && raw[i] === '\\' && i + 1 < raw.length) { i++; continue; }
+		if (raw[i] === q) return i;
+	}
+	return -1;
+};
+
+/**
+ * Text cut into entries: its lines, except that a value running over several lines stays in one piece. Those are a quoted
+ * .env value whose quote closes on a later line, and a PEM block (`-----BEGIN …-----` to `-----END …-----`).
+ */
+const entryLines = (text) => {
+	const lines = (text || '').split(/\r?\n/), out = [];
+	for (let i = 0; i < lines.length; i++) {
+		const s = lines[i].trim();
+		if (!s) continue;
+		let end = -1;
+		const quoted = s.match(/^(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]{0,63}\s*=\s*(["'`].*)$/)?.[1];
+		const pem = !s.startsWith('#') && s.match(/-----BEGIN ([A-Z0-9 ]+)-----/)?.[1];
+		if (quoted && closingQuote(quoted) === -1) {
+			for (let j = i + 1, raw = quoted; j < lines.length; j++) {
+				raw += '\n' + lines[j];
+				const at = closingQuote(raw);
+				if (at === -1) continue;
+				if (/^\s*(#.*)?$/.test(raw.slice(at + 1))) end = j;   // else it is the next entry's quote: this one was never closed
+				break;
+			}
+		} else if (pem && !s.includes(`-----END ${pem}-----`)) {
+			end = lines.findIndex((l, j) => j > i && l.includes(`-----END ${pem}-----`));
+		}
+		if (end === -1) { out.push(s); continue; }
+		out.push([s, ...lines.slice(i + 1, end + 1)].join('\n').trim());
+		i = end;
+	}
+	return out;
+};
+
+/**
+ * Parses one .env entry (`KEY=VALUE`, optional `export `, quotes, inline `# comment`); null for comments or non-env lines.
+ * In a value already saved (`stored`) a ` #` is part of the value: comments were left out when it was read from the .env.
+ */
+const parseEnvLine = (line, stored = false) => {
 	const s = (line || '').trim();
 	if (!s || s.startsWith('#')) return null;
-	const m = s.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*=\s*(.*)$/);
+	const m = s.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*=\s*([\s\S]*)$/);
 	if (!m) return null;
 	const key = m[1];
 	const raw = m[2].trim();
 	if (!raw) return null;
-	let value;
-	const q = raw[0];
-	if ((q === '"' || q === "'" || q === '`') && raw.length >= 2) {
-		let end = -1;
-		for (let i = 1; i < raw.length; i++) {
-			if (q === '"' && raw[i] === '\\' && i + 1 < raw.length) { i++; continue; }
-			if (raw[i] === q) { end = i; break; }
+	let value = raw;
+	if (/^["'`]/.test(raw)) {
+		const end = closingQuote(raw);
+		const rest = end === -1 ? '' : raw.slice(end + 1).trim();
+		if (end !== -1 && (!rest || rest.startsWith('#'))) {
+			value = raw.slice(1, end);
+			if (raw[0] === '"') value = value.replace(/\\(["\\])/g, '$1');
 		}
-		if (end !== -1) {
-			const rest = raw.slice(end + 1).trim();
-			if (rest && !rest.startsWith('#')) value = raw;
-			else {
-				value = raw.slice(1, end);
-				if (q === '"') value = value.replace(/\\(["\\])/g, '$1');
-			}
-		} else value = raw;
-	} else {
+	} else if (!stored && !raw.includes('\n')) {
 		value = raw.replace(/\s+#.*$/, '').trim();
 	}
 	if (!value || /^=+$/.test(value)) return null;
 	return { label: key, value };
 };
 
+/** A value as it is written in a .env line: quoted when it would not be read back the same without. */
+const envValue = (v) => /[\n]|^["'`]|\s#/.test(v) ? `"${v.replace(/["\\]/g, '\\$&')}"` : v;
+
 /** Parses multi-line .env text into { entries: [{ name, value, kind }], skipped }. */
 const parseEnv = (text) => {
 	const entries = [];
 	let skipped = 0;
-	for (const line of (text || '').split(/\r?\n/)) {
-		const s = line.trim();
-		if (!s || s.startsWith('#')) continue;
+	for (const s of entryLines(text)) {
+		if (s.startsWith('#')) continue;
 		const p = parseEnvLine(s);
 		if (p) entries.push({ name: p.label, value: p.value, kind: guessKind(p.label, p.value) });
 		else skipped++;
@@ -79,10 +116,10 @@ const parseEnv = (text) => {
 };
 
 /** "Label: value", "Label; value", "KEY=value", "Label = value" or "Label    value" (a column of a pasted report); null for anything else. */
-const splitPair = (line) => {
-	const env = parseEnvLine(line);
+const splitPair = (line, stored = false) => {
+	const env = parseEnvLine(line, stored);
 	if (env) return env;
-	const m = line.match(/^([^:;=]{1,60}?)\s*[:;=]\s+(\S.*)$/) || line.match(/^(\S.{0,58}?)\s{2,}(\S.*)$/);
+	const m = line.match(/^([^:;=\n]{1,60}?)\s*[:;=]\s+(\S[\s\S]*)$/) || line.match(/^(\S.{0,58}?)\s{2,}(\S.*)$/);
 	if (!m || /:\/\//.test(m[1])) return null;
 	return { label: m[1].trim(), value: m[2].trim() };
 };
@@ -95,10 +132,10 @@ const plainLabel = (label) => /^(type|updated|path|.*fingerprint|.*alias)/i.test
 
 /** The rows of a value: one per "Label: value" line when it has several lines, else the value itself. */
 const rowsOf = (value) => {
-	const lines = (value || '').split('\n').map((l) => l.trim()).filter(Boolean);
+	const lines = entryLines(value);
 	if (lines.length < 2) return lines.length ? [{ label: '', value: lines[0], secret: true }] : [];
 	return lines.map((l) => {
-		const p = splitPair(l);
+		const p = splitPair(l, true);
 		return p ? { label: p.label, value: p.value, secret: !plainLabel(p.label) } : { label: '', value: l, secret: true };
 	});
 };
@@ -195,7 +232,9 @@ class Plugin extends CollectionPlugin {
 		this.kind = '';            // the chosen chip, kept while switching to another view and back
 		this.lastRecords = [];     // what the view showed last, drawn at once when it opens again
 		this.dialog = null;        // the open dialog
-		this.clipTimer = null;
+		this.dropClipTimer = null; // stops the pending clearing of the clipboard
+		this.clearClipboard = null; // takes the last copied value off the clipboard
+		this.opening = false;      // the import dialog is reading the list of pages
 		this.views.register(VIEW, (ctx) => this.createView(ctx));
 		this.ui.addCommandPaletteCommand({ label: 'Keys: add key', icon: 'ti-key', onSelected: () => this.openAddDialog(this.kind) });
 		this.ui.addCommandPaletteCommand({ label: 'Keys: add from .env', icon: 'ti-file-code', onSelected: () => this.openEnvDialog('', this.kind) });
@@ -204,7 +243,7 @@ class Plugin extends CollectionPlugin {
 
 	onUnload() {
 		this.dialog?.close(true);
-		clearTimeout(this.clipTimer);
+		this.clearClipboard?.();   // sooner than promised, but not left there
 	}
 
 	/** The kinds in the order the Kind field lists them, then Other. */
@@ -222,10 +261,21 @@ class Plugin extends CollectionPlugin {
 			return false;
 		}
 		this.ui.addToaster({ title: 'Copied', message: `${what} — cleared from the clipboard in ${CLIPBOARD_MS / 1000}s`, dismissible: true, autoDestroyTime: 2500 });
-		clearTimeout(this.clipTimer);
-		this.clipTimer = setTimeout(async () => {
-			try { if (await navigator.clipboard.readText() === value) await navigator.clipboard.writeText(''); } catch { /* the window is not focused */ }
-		}, CLIPBOARD_MS);
+		this.dropClipTimer?.();
+		// The clipboard can only be read while the window has the focus: when it has not, this waits until it is back.
+		const clear = async () => {
+			drop();
+			try {
+				if (await navigator.clipboard.readText() === value) await navigator.clipboard.writeText('');
+			} catch {
+				if (!document.hasFocus()) { window.addEventListener('focus', clear, { once: true }); return; }
+				this.ui.addToaster({ title: 'The clipboard could not be cleared', message: `${what} may still be on it`, dismissible: true, autoDestroyTime: 6000 });
+			}
+			if (this.clearClipboard === clear) this.clearClipboard = null;
+		};
+		const timer = setTimeout(clear, CLIPBOARD_MS);
+		const drop = this.dropClipTimer = () => { clearTimeout(timer); window.removeEventListener('focus', clear); };
+		this.clearClipboard = clear;
 		return true;
 	}
 
@@ -408,12 +458,16 @@ class Plugin extends CollectionPlugin {
 		return new Set((await this.collection.getAllRecords()).map((r) => (r.text(FIELD.value) || '').trim()).filter(Boolean));
 	}
 
-	/** Saves a key as a record. */
+	/** Saves a key as a record; throws, with what to tell the user, when it could not. */
 	async addKey({ name, value, username, note, kind }) {
+		const noField = `This collection has no “${FIELD.value}” field, so the value cannot be saved.`;
+		if (!(this.getConfiguration().fields || []).some((f) => f.label === FIELD.value && f.active !== false)) throw new Error(noField);
 		const guid = this.collection.createRecord(name || 'Key');
 		const record = guid && await this.waitForRecord(guid);
-		if (!record) return null;
-		record.prop(FIELD.value)?.set(value);
+		if (!record) throw new Error('The key could not be saved. Try again.');
+		const prop = record.prop(FIELD.value);
+		if (!prop) { record.trash(); throw new Error(noField); }
+		prop.set(value);
 		if (username) record.prop(FIELD.username)?.set(username);
 		if (note) record.prop(FIELD.note)?.set(note);
 		const k = this.kinds().find((x) => x.id && x.id === kind);
@@ -421,11 +475,25 @@ class Plugin extends CollectionPlugin {
 		return record;
 	}
 
+	/** Saves several keys, calling `done` for each one saved. Returns { n, failed }: how many, and what to tell about the rest ('' when none). */
+	async addKeys(entries, done) {
+		let n = 0, left = 0, why = '';
+		for (const entry of entries) {
+			try {
+				await this.addKey({ ...entry, name: entry.name.trim() || 'Key' });
+				n++;
+				done(entry);
+			} catch (err) { left++; why = err.message; console.error('Keys: could not save a key', why); }
+		}
+		return { n, failed: left ? `${left} key${left === 1 ? ' was' : 's were'} not saved. ${why}` : '' };
+	}
+
 	/**
 	 * An overlay with a dialog in it, in Thymer's own modal layer. Esc and a click outside close it, its keys are kept from
 	 * Thymer's shortcuts and the editor, and the focus goes back to where it was. Returns { overlay, form, $, close }.
 	 */
 	modal(html, { className = '', role = 'dialog', onClose } = {}) {
+		this.dialog?.close(true);   // one at a time: an earlier one could not be closed any more
 		const opener = document.activeElement;
 		const overlay = document.createElement('div');
 		overlay.className = 'ky-overlay';
@@ -565,20 +633,20 @@ class Plugin extends CollectionPlugin {
 			const v = value.value.trim();
 			if (!name.value.trim()) { setNote('Give it a name.'); this.ui.bounce(name.parentElement); name.focus(); return; }
 			if (!v) { setNote('Paste the value.'); this.ui.bounce(value.parentElement); value.focus(); return; }
-			if ((await this.savedValues()).has(v)) { setNote('This value is already saved.'); return; }
-			busy = true;
+			busy = true;   // before the first wait, so a second press does not save it twice
 			form.classList.add('busy');
 			paint();
-			const record = await this.addKey({ name: name.value.trim(), value: v, username: user.value.trim(), kind: chosen || 'secret' }).catch(() => null);
-			if (record) {
+			try {
+				if ((await this.savedValues()).has(v)) throw new Error('This value is already saved.');
+				const record = await this.addKey({ name: name.value.trim(), value: v, username: user.value.trim(), kind: chosen || 'secret' });
 				this.ui.addToaster({ title: 'Key saved', message: record.getName(), dismissible: true, autoDestroyTime: 2500 });
 				close();
-				return;
+			} catch (err) {
+				busy = false;
+				form.classList.remove('busy');
+				paint();
+				setNote(err.message);
 			}
-			busy = false;
-			form.classList.remove('busy');
-			paint();
-			setNote('The key could not be saved. Try again.');
 		};
 		form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
 		form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
@@ -596,6 +664,7 @@ class Plugin extends CollectionPlugin {
 		const kinds = this.kinds().filter((k) => k.id);
 		const defaultKind = kinds.some((k) => k.id === kind) ? kind : (kinds.find((k) => k.id === 'secret')?.id || kinds[0]?.id || 'secret');
 		const saved = await this.savedValues();
+		if (this.dialog) { this.dialog.focus(); return; }   // opened twice, or another one meanwhile
 		let mode = 'separate', entries = [], skipped = 0, busy = false, groupKind = defaultKind, touchedGroupName = false;
 		const overrides = new Map(); // key + '\0' + value -> { on, kind, name }
 
@@ -741,26 +810,31 @@ class Plugin extends CollectionPlugin {
 			form.classList.add('busy');
 			paintGo();
 			if (mode === 'group') {
-				const combined = chosenEntries.map((e) => `${e.name.trim() || 'KEY'}=${e.value}`).join('\n');
-				const record = await this.addKey({ name: groupName.value.trim(), value: combined, kind: groupKind }).catch(() => null);
-				if (record) {
+				const combined = chosenEntries.map((e) => `${e.name.trim() || 'KEY'}=${envValue(e.value)}`).join('\n');
+				try {
+					const record = await this.addKey({ name: groupName.value.trim(), value: combined, kind: groupKind });
 					this.ui.addToaster({ title: 'Key saved', message: `${record.getName()} (${chosenEntries.length} values)`, dismissible: true, autoDestroyTime: 3000 });
 					close();
-					return;
+				} catch (err) {
+					busy = false;
+					form.classList.remove('busy');
+					paintGo();
+					setNote(err.message);
 				}
-				busy = false;
-				form.classList.remove('busy');
-				paintGo();
-				setNote('The card could not be saved. Try again.');
 				return;
 			}
-			let n = 0;
-			for (const entry of chosenEntries) {
-				try { if (await this.addKey({ name: entry.name.trim() || 'Key', value: entry.value, kind: entry.kind })) n++; }
-				catch (err) { console.error('Keys: could not save .env entry', err); }
-			}
-			this.ui.addToaster({ title: `Added ${n} key${n === 1 ? '' : 's'}`, message: 'From .env', dismissible: true, autoDestroyTime: 3000 });
-			close();
+			const { n, failed } = await this.addKeys(chosenEntries, (entry) => {
+				entry.on = false;
+				entry.dup = true;
+				saved.add(entry.value);
+				overrides.set(entry.sig, { on: false, kind: entry.kind, name: entry.name });
+			});
+			if (n) this.ui.addToaster({ title: `Added ${n} key${n === 1 ? '' : 's'}`, message: 'From .env', dismissible: true, autoDestroyTime: 3000 });
+			if (!failed) { close(); return; }
+			busy = false;   // what was not saved stays ticked, to try again
+			form.classList.remove('busy');
+			renderList();
+			setNote(failed);
 		};
 
 		form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
@@ -805,16 +879,20 @@ class Plugin extends CollectionPlugin {
 	 */
 	async openImportDialog() {
 		if (this.dialog) { this.dialog.focus(); return; }
+		if (this.opening) return;   // pressed again while the pages are being listed
+		this.opening = true;
 		const esc = (s) => this.ui.htmlEscape(s || '');
 		const kinds = this.kinds().filter((k) => k.id);
-		const own = new Set((await this.collection.getAllRecords()).map((r) => r.guid));
 		let pages = [];
 		try {
+			const own = new Set((await this.collection.getAllRecords()).map((r) => r.guid));
 			for (const c of await this.data.getAllCollections()) {
 				if (c.isJournalPlugin?.()) continue;
 				for (const r of await c.getAllRecords()) if (!own.has(r.guid)) pages.push(r);
 			}
 		} catch (e) { console.error('Keys: could not list the pages', e); }
+		finally { this.opening = false; }
+		if (this.dialog) return;   // another dialog was opened meanwhile
 		let found = null, busy = false;
 
 		const { form, $, close } = this.modal(
@@ -912,12 +990,18 @@ class Plugin extends CollectionPlugin {
 			busy = true;
 			form.classList.add('busy');
 			paintGo();
-			let saved = 0;
-			for (const entry of found.entries.filter((x) => x.on)) {
-				try { if (await this.addKey({ ...entry, name: entry.name.trim() || 'Key' })) saved++; } catch (err) { console.error('Keys: could not import', err); }
-			}
-			this.ui.addToaster({ title: `Imported ${saved} key${saved === 1 ? '' : 's'}`, message: `From “${found.record.getName()}”`, dismissible: true, autoDestroyTime: 3500 });
-			close();
+			const { n, failed } = await this.addKeys(found.entries.filter((x) => x.on), (entry) => {
+				entry.on = false;
+				const item = $(`.ky-item[data-i="${found.entries.indexOf(entry)}"]`);
+				item?.classList.remove('on');
+				if (item) item.querySelector('input[type="checkbox"]').checked = false;
+			});
+			if (n) this.ui.addToaster({ title: `Imported ${n} key${n === 1 ? '' : 's'}`, message: `From “${found.record.getName()}”`, dismissible: true, autoDestroyTime: 3500 });
+			if (!failed) { close(); return; }
+			busy = false;   // what was not saved stays ticked, to try again
+			form.classList.remove('busy');
+			paintGo();
+			setNote(failed);
 		});
 		listPages();
 		paintGo();

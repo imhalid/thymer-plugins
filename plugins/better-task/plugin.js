@@ -562,11 +562,18 @@ function prepareTaskMarkdownPaste(raw, onTaskRow = false) {
 	return outLines.join('\n');
 }
 
+/** Whether a line holds nothing at all. A date, a reference, an icon or any other tag is content, also when it has no text of its own. */
 function isLineItemEmpty(item, childrenLen) {
 	if (!item || childrenLen > 0) return false;
 	if (!['text', 'empty', 'task', 'ulist', 'olist'].includes(item.type)) return false;
 	if (!Array.isArray(item.segments) || item.segments.length === 0) return true;
-	return item.segments.every((seg) => !String(typeof seg?.text === 'string' ? seg.text : '').trim());
+	return item.segments.every((seg) => !seg || (typeof seg.text === 'string' ? !seg.text.trim() : seg.type === 'text' && !seg.text));
+}
+
+/** Whether text is selected in the panel's editor (Thymer draws its own selection, in a layer of its own). */
+function hasOwnSelection(panelEl) {
+	return [...(panelEl || document).querySelectorAll('.listview-selections .text-selection-self > .text-selection')]
+		.some((el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1; });
 }
 
 function isBlockedPasteTarget(node) {
@@ -669,8 +676,8 @@ function forgetSavedChoices(saved) {
 
 function detectDarkTheme() {
 	const root = document.documentElement;
-	if (root.classList.contains('basic-dark')) return true;
-	if (root.classList.contains('basic-light')) return false;
+	if (root.classList.contains('basic-dark') || root.classList.contains('is-dark')) return true;
+	if (root.classList.contains('basic-light') || root.classList.contains('is-light')) return false;
 	const dt = (root.getAttribute('data-theme') || '').toLowerCase();
 	if (dt.includes('light')) return false;
 	if (dt.includes('dark')) return true;
@@ -1456,7 +1463,7 @@ class Plugin extends AppPlugin {
 		for (const el of candidates) {
 			const r = this.taskBoxRect(el);
 			if (!r) continue;
-			let score = el.closest('.panel.is-focused') ? 5000 : 0;
+			let score = el.closest('.panel.focused-panel, .panel.has-focus') ? 5000 : 0;
 			if (Number.isFinite(cx) && Number.isFinite(cy)) {
 				score -= Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
 			}
@@ -1585,7 +1592,9 @@ class Plugin extends AppPlugin {
 					}
 				} catch (e) { /* ignore */ }
 			}
-			if (withSearch && this.data?.searchByQuery) {
+			// what the search finds is remembered, so going back and forth between pages does not need it every time
+			if (withSearch && this.data?.searchByQuery && performance.now() - (this.searchedAt ?? -1e9) > 60000) {
+				this.searchedAt = performance.now();
 				try {
 					const res = await this.data.searchByQuery('@done', 150);
 					if (Array.isArray(res?.lines)) seenItems.push(...res.lines);
@@ -1944,6 +1953,7 @@ class Plugin extends AppPlugin {
 			const rowEl = findRowForCaret(caretEl, panelEl);
 			if (rowEl?.closest?.('.block-codelang, .table-cell-container-div')) return;
 			if (!rowEl && !caretEl?.closest?.('listview-editor')) return;
+			if (hasOwnSelection(panelEl)) return;   // a paste over selected text replaces it, which is Thymer's to do
 
 			const raw = e.clipboardData.getData('text/plain') || '';
 			const md = prepareTaskMarkdownPaste(raw, Boolean(rowEl?.classList?.contains('listitem-task')));

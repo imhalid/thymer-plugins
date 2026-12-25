@@ -32,14 +32,15 @@ function sdRe(src) {
 
 const SD_NUM_WORDS_SRC = {
 	bir: 1, iki: 2, 'üç': 3, 'dört': 4, 'beş': 5, 'altı': 6, yedi: 7, sekiz: 8, dokuz: 9, on: 10,
-	'on bir': 11, 'on iki': 12, 'on üç': 13, 'on dört': 14, 'on beş': 15, 'on altı': 16, 'on yedi': 17, 'on sekiz': 18, 'on dokuz': 19,
-	yirmi: 20, otuz: 30, 'kırk': 40, 'kırk beş': 45, elli: 50, 'altmış': 60,
+	yirmi: 20, otuz: 30, 'kırk': 40, elli: 50, 'altmış': 60, 'yetmiş': 70, seksen: 80, doksan: 90, 'yüz': 100,
 	a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
 	eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
-	twenty: 20, thirty: 30, forty: 40, 'forty-five': 45, fifty: 50, sixty: 60,
+	twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100,
 };
 const SD_NUM_WORDS = Object.fromEntries(Object.entries(SD_NUM_WORDS_SRC).map(([k, v]) => [sdFold(k), v]));
-const SD_NUM = '(\\d{1,3}(?:[.,]5)?|on\\s+(?:bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz)|kırk\\s+beş|forty-five|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz|kırk|elli|altmış|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty)';
+// Tens and hundreds take the words after them ("yirmi beş", "yüz on", "twenty-five"), so a number is read whole, never its last word.
+const SD_NUM_WORD = '(?:bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz|kırk|elli|altmış|yetmiş|seksen|doksan|yüz|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)';
+const SD_NUM = '(?<!\\d[.,])(\\d{1,3}(?:[.,]5)?|' + SD_NUM_WORD + '(?:[\\s-]+' + SD_NUM_WORD + ')*)';
 
 const SD_MONTHS = [
 	['ocak', 'oca', 'january', 'jan'], ['şubat', 'şub', 'february', 'feb'], ['mart', 'mar', 'march'],
@@ -77,10 +78,46 @@ const SD_TOD_SRC = {
 const SD_TOD = Object.fromEntries(Object.entries(SD_TOD_SRC).map(([k, v]) => [sdFold(k), v]));
 const SD_TOD_RE = '(sabah|öğleden\\s+önce|öğleden\\s+sonra|öğleyin|öğlen|öğle|akşam|gece|morning|noon|afternoon|evening|night|midnight)';
 
+// what follows a part of the day when an hour is given with it: "8'de", "saat 8", "8:30", "8-10", "8 buçukta", "9'u 10 geçe", or "8" before a stop
+const SD_HOUR_NEXT = "\\s+(?:saat\\s+\\d|\\d{1,2}(?:[:.]\\d{2}(?!\\d)|['’]\\p{L}|(?:dan|den|tan|ten|da|de|ta|te|ya|ye|a|e)(?!\\p{L})|\\s*[-–—]\\s*\\d|\\s+(?:buçuk|ile\\s+\\d)|(?:yi|yı|yu|yü|i|ı|u|ü|ye|ya|e|a)\\s+(?:çeyrek|\\d)|\\s*(?:$|[.,;!?)])))";
+
 function sdNum(s) {
 	const raw = String(s).replace(',', '.');
 	if (/^\d+(?:\.5)?$/.test(raw)) return Number(raw);
-	return SD_NUM_WORDS[sdFold(s).replace(/\s+/g, ' ')] ?? null;
+	// each word has to be smaller than the round number before it: "yirmi beş" is 25, "bir iki" (one or two) is no number
+	let sum = 0, room = Infinity;
+	for (const w of sdFold(s).split(/[\s-]+/)) {
+		const v = SD_NUM_WORDS[w];
+		if (v === undefined) return null;
+		if (v === 100) {
+			if (sum > 9) return null;
+			sum = (sum || 1) * 100;
+			room = 100;
+			continue;
+		}
+		if (v >= room) return null;
+		sum += v;
+		room = v >= 10 && v % 10 === 0 ? 10 : 0;
+	}
+	return sum;
+}
+
+/**
+ * Whether "2 gün önce" / "2 days before" counts from something other than now: "sınavdan 2 gün önce", "2 days before the
+ * exam". Those are left as text, since the day they count from is not known.
+ */
+const SD_FROM_NOW = /(?:^|[^\p{L}])(?:bundan|şimdiden|simdiden|bugünden|bugunden|neden|zaten|birden|aniden|yeniden|gerçekten|gercekten|cidden)$/iu;
+function sdCountsFromElsewhere(m, word) {
+	const before = m.input.slice(0, m.index).trimEnd();
+	if (/\p{L}['’]?(?:dan|den|tan|ten)$/iu.test(before) && !SD_FROM_NOW.test(before)) return true;
+	return /^(?:before|after)$/i.test(word || '') && /^\s+\p{L}/u.test(m.input.slice(m.index + m[0].length));
+}
+
+/** The hour meant next to "tonight", "this morning", ... when it is typed without am/pm: "tonight at 8" is 20:00. */
+function sdHourIn(h, tod) {
+	if (tod === 'morning' || h > 12) return h;
+	if (tod === 'night') return h === 12 ? 0 : h >= 5 ? h + 12 : h;   // 1 to 4 are after midnight
+	return h < 12 ? h + 12 : h;
 }
 
 /** 24h hour from a typed hour, am/pm and part of day. A bare 1-6 means the afternoon ("saat 5" is 17:00). */
@@ -148,7 +185,8 @@ function sdWeekdayYmd(now, wdName, q) {
 function sdTimeRangePair(h1, m1, mer1, h2, m2, mer2, tod) {
 	if (m1 > 59 || m2 > 59 || h1 > 23 || h2 > 23) return null;
 	let effMer1 = mer1;
-	if (!mer1 && mer2) effMer1 = (mer2 === 'pm' && h1 > h2 && h1 <= 12) ? 'am' : mer2;
+	// "2-4pm" shares its pm, and so does "12-2pm" (noon); "11-2pm" and "10-12pm" pass noon, "11-2am" passes midnight
+	if (!mer1 && mer2) effMer1 = h1 <= 12 && h1 % 12 > h2 % 12 ? (mer2 === 'pm' ? 'am' : 'pm') : mer2;
 	const sh = sdHour(h1, effMer1, tod);
 	let eh = sdHour(h2, mer2, tod);
 	if (sh === null || eh === null) return null;
@@ -259,6 +297,8 @@ function sdDayRules(now) {
 		[sdRe('(\\d{1,2})(?:st|nd|rd|th|\\.)?\\s+(?:of\\s+)?' + SD_MONTH_WITH_TR_ABBR + '(?:\\s+(\\d{4}))?' + SD_TR_SUF), (m) => {
 			const i = SD_MONTH_IDX.get(sdKey(m[2])), d = +m[1], yr = m[3] ? +m[3] : y;
 			if (i === undefined || !sdValidYmd(yr, i, d)) return null;
+			// "15 ara verdim" (took 15 breaks), "3 ara öğün", "2 kas ağrısı": a break and a muscle, not December and November
+			if (/^(?:ara|kas)$/i.test(m[2]) && /^\s+(?:ver|öğün|ogun|sınav|sinav|eleman|sokak|bölge|bolge|grub|ağrı|agri|kütle|kutle|kitle)/i.test(m.input.slice(m.index + m[0].length))) return null;
 			return { day: `${d} ${SD_MONTH_EN[i]}${m[3] ? ' ' + m[3] : ''}`, ymd: { y: yr, m: i, d }, noYear: !m[3], precise: true };
 		}],
 		[sdRe(SD_MONTH_FULL + '\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?'), (m) => {
@@ -282,26 +322,28 @@ function sdDayRules(now) {
 		[sdRe('(geçen|gelecek|önümüzdeki|bu|last|next|this)\\s+' + SD_MONTH_FULL + SD_TR_SUF), (m) => {
 			const i = SD_MONTH_IDX.get(sdKey(m[2]));
 			if (i === undefined) return null;
+			if (/^this\s+may$/i.test(m[0]) && /^\s+\p{L}/u.test(m.input.slice(m.index + m[0].length))) return null;   // "this may be wrong"
 			const q = qual(m[1]);
 			const year = q === 'last' ? (i < mo ? y : y - 1) : q === 'next' ? (i > mo ? y : y + 1) : y;
 			return { day: monStr(i, year) };
 		}],
 		// bir buçuk saat sonra/önce, iki buçuk saat sonra
-		[sdRe('(\\d{1,2}|bir|iki|üç|dört|beş)\\s+buçuk\\s+(saat|sa)\\s+(önce|sonra|evvel)'), (m) => {
+		[sdRe(SD_NUM + '\\s+buçuk\\s+(saat|sa)\\s+(önce|sonra|evvel)'), (m) => {
 			const n = sdNum(m[1]);
-			if (!n) return null;
+			if (!Number.isInteger(n) || !n || sdCountsFromElsewhere(m)) return null;
 			const past = /^(once|evvel)$/.test(sdFold(m[3]));
 			return { abs: new Date(now.getTime() + (past ? -1 : 1) * Math.round((n + 0.5) * 60) * 60e3) };
 		}],
 		// yarım saat sonra/önce, half an hour later/ago, in half an hour
 		[sdRe('(yarım\\s+saat\\s+(önce|sonra|evvel)|half\\s+an\\s+hour\\s+(later|ago|from\\s+now)|in\\s+half\\s+an\\s+hour)'), (m) => {
+			if (sdCountsFromElsewhere(m)) return null;
 			const past = /(once|evvel|ago)/.test(sdFold(m[0]));
 			return { abs: new Date(now.getTime() + (past ? -1 : 1) * 30 * 60e3) };
 		}],
 		// 2 gün önce, üç gün sonra, 15 dk sonra, 1.5 saat sonra, 2 sa önce, 3 days ago, three days after
 		[sdRe(SD_NUM + '\\s+(gün|hafta|ay|yıl|sene|saat|sa|dakika|dk|days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?)\\s+(önce|sonra|evvel|ago|later|after|before|from\\s+now)'), (m) => {
 			const n = sdNum(m[1]);
-			if (!n) return null;
+			if (!n || sdCountsFromElsewhere(m, m[3])) return null;
 			const unit = sdFold(m[2]);
 			if (/^(ay|saat|sa|dk)$/.test(unit) && /^(an?)$/i.test(m[1])) return null;
 			if (unit === 'sa' && !/^\d/.test(m[1])) return null;
@@ -350,21 +392,26 @@ function sdDayRules(now) {
 		[sdRe('(ertesi gün|(?:the\\s+)?next day)'), () => ({ day: 'tomorrow', ymd: sdAddDaysYmd(todayYmd, 1), precise: true })],
 		// bugün, yarın, dün (with their endings only, so "dünya" is not "dün"), today, tomorrow, yesterday
 		[sdRe('(bugün(?:kü|ü|e|den|ün)?|yarın(?:ki|a|dan|ı)?|dün(?:kü|den|e)?|today|tomorrow|yesterday)'), (m) => {
+			if (/^dune$/i.test(m[1])) return null;   // the book, not "düne"
 			const w = sdFold(m[1]);
 			if (/^(bugun|today)/.test(w)) return { day: 'today', ymd: todayYmd, precise: true };
 			if (/^(yar|tomorrow)/.test(w)) return { day: 'tomorrow', ymd: sdAddDaysYmd(todayYmd, 1), precise: true };
 			return { day: 'yesterday', ymd: sdAddDaysYmd(todayYmd, -1), precise: true };
 		}],
-		[sdRe('(tonight|bu gece)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 22, m: 0 } })],
-		[sdRe('(bu sabah|this morning)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 9, m: 0 } })],
-		[sdRe('(bu akşam|this evening)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 19, m: 0 } })],
-		[sdRe('(bu öğleden sonra|this afternoon)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 15, m: 0 } })],
+		// Parts of today. Their hour is only a guess (`guess`): an hour typed next to them is the one meant ("tonight at 8").
+		// In "bu akşam 8'de" only "bu" is the day, so that "akşam 8'de" is read as the time it is.
+		[sdRe('bu(?=\\s+' + SD_TOD_RE + SD_HOUR_NEXT + ')'), (m) => ({ day: 'today', ymd: todayYmd, precise: true, needsPartner: true, night: sdFold(m[1]) === 'gece' })],
+		[sdRe('(tonight|bu gece(?!' + SD_HOUR_NEXT + '))'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 22, m: 0 }, guess: 'night', night: true })],
+		[sdRe('(bu sabah(?!' + SD_HOUR_NEXT + ')|this morning)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 9, m: 0 }, guess: 'morning' })],
+		[sdRe('(bu akşam(?!' + SD_HOUR_NEXT + ')|this evening)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 19, m: 0 }, guess: 'evening' })],
+		[sdRe('(bu öğleden sonra(?!' + SD_HOUR_NEXT + ')|this afternoon)'), () => ({ day: 'today', ymd: todayYmd, precise: true, time: { h: 15, m: 0 }, guess: 'afternoon' })],
 	];
 }
 
 /** Time rules: each match gives { time: { h, m }, endTime? } or { tod } (a part of day, a time only next to a day). */
 function sdTimeRules() {
 	const t = (h, m) => (h === null || m > 59 || m < 0 ? null : { time: { h, m } });
+	const typed = (r, hour) => r && { ...r, hour };   // the hour as typed, for a part of the day beside it to settle
 	const shift = (baseH, deltaMin) => {
 		if (baseH === null) return null;
 		const tot = ((baseH * 60 + deltaMin) % 1440 + 1440) % 1440;
@@ -413,12 +460,12 @@ function sdTimeRules() {
 		// akşam saat 7, sabah 9'da, gece 11:30
 		[sdRe(SD_TOD_RE + '\\s+(?:saat\\s+)?(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF), (m) => t(sdHour(+m[2], null, m[1]), +(m[3] || 0))],
 		// saat 5, saat 17:30'da
-		[sdRe('saat\\s+(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF), (m) => t(sdHour(+m[1], null, null), +(m[2] || 0))],
+		[sdRe('saat\\s+(\\d{1,2})(?:[:.](\\d{2}))?' + SD_TIME_SUF), (m) => typed(t(sdHour(+m[1], null, null), +(m[2] || 0)), +m[1])],
 		// 3pm, 3:30 pm, at 5, at 17:30
 		[sdRe('(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s?(am|pm|a\\.m\\.|p\\.m\\.)'), (m) => t(sdHour(+m[1], sdMer(m[3]), null), +(m[2] || 0))],
-		[sdRe('at\\s+(\\d{1,2})(?::(\\d{2}))?(?!\\s?(?:am|pm|%|\\.\\d))'), (m) => t(sdHour(+m[1], null, null), +(m[2] || 0))],
+		[sdRe('at\\s+(\\d{1,2})(?::(\\d{2}))?(?!\\s?(?:am|pm|%|\\.\\d))'), (m) => typed(t(sdHour(+m[1], null, null), +(m[2] || 0)), +m[1])],
 		// 17:30 (a colon is needed: "17.30" could be a number)
-		[sdRe('(\\d{1,2}):(\\d{2})' + SD_TIME_SUF), (m) => t(+m[1] < 24 ? +m[1] : null, +m[2])],
+		[sdRe('(\\d{1,2}):(\\d{2})' + SD_TIME_SUF), (m) => typed(t(+m[1] < 24 ? +m[1] : null, +m[2]), +m[1])],
 		[sdRe('(noon|midnight|öğlen|öğleyin)'), (m) => t(SD_TOD[sdFold(m[1])], 0)],
 		// a part of day: a time only right after a day ("yarın sabah", "monday evening")
 		[sdRe(SD_TOD_RE), (m) => ({ tod: sdFold(m[1]).replace(/\s+/g, ' ') })],
@@ -430,6 +477,8 @@ function sdCollect(text, rules, kind) {
 	for (const [re, fn] of rules) {
 		re.lastIndex = 0;
 		for (const m of text.matchAll(re)) {
+			// part of a longer run of digits and colons, like the duration "10:20:33"
+			if (kind === 'time' && (/\d:$/.test(text.slice(0, m.index)) || /^:\d/.test(text.slice(m.index + m[0].length)))) continue;
 			let r = null;
 			try { r = fn(m); } catch (e) { r = null; }
 			if (r) out.push({ s: m.index, e: m.index + m[0].length, kind, ...r });
@@ -453,6 +502,15 @@ function sdPick(cands) {
 function sdEndsAblative(text) { return /['’]?(?:ndan|nden|dan|den|tan|ten)$/i.test(sdFold(text)); }
 function sdEndsDative(text) { return /['’]?(?:ya|ye|na|ne|a|e)$/i.test(sdFold(text)); }
 
+/** The time of a day joined with the time beside it, and the day itself when that time is after midnight ("bu gece 2'de"). */
+function sdDayWithTime(day, time, now) {
+	let at = time.time || { h: SD_TOD[time.tod], m: 0 };
+	if (day.guess && time.hour !== undefined) at = { h: sdHourIn(time.hour, day.guess), m: at.m };
+	const out = { time: at, endTime: time.endTime || null };
+	if (day.night && at.h < 6 && now.getHours() >= 6) Object.assign(out, { day: 'tomorrow', ymd: sdAddDaysYmd(day.ymd, 1) });
+	return out;
+}
+
 /**
  * The date phrases in `text`: [{ s, e, day?, ymd?, time?, endTime?, abs?, rangeEnd?, text }] in order.
  * Joins a day with an adjacent time or time range ("yarın 14:00-16:00", "tomorrow at 3pm") and joins
@@ -470,14 +528,13 @@ function sdFind(text, now = new Date()) {
 		const a = all[i], b = all[i + 1];
 		const gap = b ? src.slice(a.e, b.s) : '';
 		const joinable = b && /^[\s,]*(?:at|@|saat)?\s*$/i.test(gap);
-		if (a.kind === 'day' && b?.kind === 'time' && a.precise && !a.time && !a.rangeEnd && joinable) {
-			const time = b.time || { h: SD_TOD[b.tod], m: 0 };
-			joined.push({ ...a, s: a.s, e: b.e, time, endTime: b.endTime || null, needsPartner: false });
+		if (a.kind === 'day' && b?.kind === 'time' && a.precise && (!a.time || (a.guess && b.time)) && !a.rangeEnd && joinable) {
+			joined.push({ ...a, s: a.s, e: b.e, ...sdDayWithTime(a, b, now), needsPartner: false });
 			i++;
 			continue;
 		}
-		if (a.kind === 'time' && b?.kind === 'day' && b.precise && !b.time && !b.rangeEnd && a.time && /^\s+$/.test(gap)) {
-			joined.push({ ...b, s: a.s, e: b.e, time: a.time, endTime: a.endTime || null, needsPartner: false });
+		if (a.kind === 'time' && b?.kind === 'day' && b.precise && (!b.time || b.guess) && !b.rangeEnd && a.time && /^\s+$/.test(gap)) {
+			joined.push({ ...b, s: a.s, e: b.e, ...sdDayWithTime(b, a, now), needsPartner: false });
 			i++;
 			continue;
 		}
@@ -745,7 +802,7 @@ class Plugin extends AppPlugin {
 	markCaretLine() {
 		const row = sdCaretRow();
 		this.hl?.clear();
-		if (!row || row.closest('.block-codelang')) return;
+		if (!this.enabled || !row || row.closest('.block-codelang')) return;
 		const guid = row.getAttribute('data-guid');
 		this.typed.add(guid);
 		if (this.typed.size > 2000) this.typed.delete(this.typed.values().next().value);
@@ -775,6 +832,8 @@ class Plugin extends AppPlugin {
 	/** Rewrites the saved lines the caret has left. */
 	async flush() {
 		if (this.flushing) return;
+		// while another window has the focus the caret cannot be told: its line may be the one still being typed
+		if (this.dirty.size && !document.hasFocus()) return;
 		if (!this.dirty.size) {
 			clearInterval(this.pollTimer);
 			this.pollTimer = 0;

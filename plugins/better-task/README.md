@@ -43,7 +43,7 @@ Picking writes the tag and the base status together; removing the tag also clear
 
 ## Smart task paste
 
-Pasting a Markdown task list into a page (`- [ ] buy seeds`, `* [x] done`, or two or more bare `[ ]` lines; one is enough when the caret is on a task) inserts real Thymer tasks after the caret's line, keeping their indentation, in the record that owns that line. Status marks are kept (`-` is read as `c`, `✓`, `✔` and `X` as `x`); an empty line where the caret was is replaced. It stays out of the way in code blocks, text fields and when the clipboard holds Thymer's own data; a paste with **Ctrl/Cmd+Shift+V** is left to Thymer. If the line cannot be found the tasks go at the end of the page, with a toast saying so.
+Pasting a Markdown task list into a page (`- [ ] buy seeds`, `* [x] done`, or two or more bare `[ ]` lines; one is enough when the caret is on a task) inserts real Thymer tasks after the caret's line, keeping their indentation, in the record that owns that line. Status marks are kept (`-` is read as `c`, `✓`, `✔` and `X` as `x`); an empty line where the caret was is replaced (a line holding only a date, a reference or another tag is not empty). It stays out of the way in code blocks, text fields, when text is selected and when the clipboard holds Thymer's own data; a paste with **Ctrl/Cmd+Shift+V** is left to Thymer. If the line cannot be found the tasks go at the end of the page, with a toast saying so.
 
 ## Settings page and commands
 

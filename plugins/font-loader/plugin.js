@@ -573,7 +573,7 @@ html[data-theme] body .statusbar--status-bar {
 html[data-theme] body listview-editor,
 html[data-theme] body listview-editor .listview-items,
 html[data-theme] body listview-editor .listitem .line-div,
-html[data-theme] body listview-editor .listitem .line-div :is(span, a):not(.ti):not(.lineitem-code):not(.lineitem-icon):not(.lineitem-backlink-pill),
+html[data-theme] body listview-editor .listitem .line-div :is(span, a):where(:not(.ti, .lineitem-code, .lineitem-code *, .lineitem-icon, .lineitem-backlink-pill)),
 html[data-theme] body listview-editor :is(p, ol, ul),
 html[data-theme] body .block-container-div:not(.block-codelang),
 html[data-theme] body .block-lang-quote > .block-content > .listitem:not(.listitem-block),
@@ -598,7 +598,7 @@ html[data-theme] body .panel-body listview-editor:not(.listview-search-results) 
 			if (edCfg.weight) {
 				chunks.push(`
 html[data-theme] body .panel-body listview-editor:not(.listview-search-results),
-html[data-theme] body .panel-body listview-editor:not(.listview-search-results) .listitem:not(.listitem-heading) .line-div {
+html[data-theme] body .panel-body listview-editor:where(:not(.listview-search-results)) .listitem:where(:not(.listitem-heading)) .line-div:where(:not(.block-codelang *, .heading-h1, .heading-h2, .heading-h3, .heading-h4, .heading-h5, .heading-h6)) {
 	font-weight: ${Number(edCfg.weight)} !important;
 }`);
 			}

@@ -7,7 +7,7 @@ Date words typed in a line, in Turkish or English ("yarın sabah", "2 gün önce
 ## What it does
 
 - The underline shows only on the line the caret is in, and nothing in the line changes while you are in it (changing it then would race your typing).
-- Once the caret has left the line and Thymer has saved it, each phrase becomes a date tag. A week, a month or a year stays a range; a day with a time gets the time.
+- Once the caret has left the line and Thymer has saved it, each phrase becomes a date tag. While you are in another app nothing is changed, since the caret may still be in the line. A week, a month or a year stays a range; a day with a time gets the time.
 - Only lines typed in (or pasted) on this device are changed, never lines written by MCP, imports, other plugins or another device.
 - A tag you remove by hand stays text: that phrase is not turned again in that line.
 - Text inside code, links, tags, mentions, references and existing date tags is skipped, as are code blocks. Text, task, list, heading and quote lines are changed.
@@ -16,7 +16,7 @@ Date words typed in a line, in Turkish or English ("yarın sabah", "2 gün önce
 
 ## What it understands
 
-Numbers can be digits, half-hours (`1.5`, `1,5`, `bir buçuk`), or words up to sixty (`iki`, `üç`, `on beş`, `kırk beş`, `two`, `fifteen`, `thirty`, `a`, `an`). All Turkish letters (`ç`, `ğ`, `ı`, `ö`, `ş`, `ü`) also match their ASCII equivalents (`yarin`, `dun`, `carsamba`, `gecen hafta`, `15 subat`, `5 bucukta`). Turkish phrases may carry case endings (`yarına`, `pazartesinden`, `gelecek cumadan`, `sabah 9da`, `saat 5te`).
+Numbers can be digits, half-hours (`1.5`, `1,5`, `bir buçuk`), or words (`iki`, `üç`, `on beş`, `yirmi beş`, `yüz on`, `two`, `fifteen`, `twenty-five`, `a`, `an`). All Turkish letters (`ç`, `ğ`, `ı`, `ö`, `ş`, `ü`) also match their ASCII equivalents (`yarin`, `dun`, `carsamba`, `gecen hafta`, `15 subat`, `5 bucukta`). Turkish phrases may carry case endings (`yarına`, `pazartesinden`, `gelecek cumadan`, `sabah 9da`, `saat 5te`).
 
 | | Turkish | English |
 | --- | --- | --- |
@@ -27,9 +27,9 @@ Numbers can be digits, half-hours (`1.5`, `1,5`, `bir buçuk`), or words up to s
 | Counted | `2 gün önce`, `üç gün sonra`, `15 dk sonra`, `2 sa önce`, `1.5 saat sonra`, `bir buçuk saat sonra`, `yarım saat önce` | `3 days ago`, `three days after`, `15 mins later`, `2 hrs ago`, `in 1.5 hours`, `half an hour ago`, `in a fortnight` |
 | Dates | `15 aralık`, `15 ara`, `15 aralık 2025`, `aralık 2025`, `geçen aralık`, `geçen sene aralık`, `15.12.2025`, `2025-12-15` | `december 15`, `15th of december`, `dec 15, 2025`, `december 2025`, `last december`, `last year december` |
 | Times & time ranges | `saat 5`, `saat 5'i çeyrek geçe`, `saat 5'e 10 kala`, `5 buçukta`, `sabah 9'da`, `14:00-16:00`, `saat 2-4`, `10'dan 12'ye`, `yarın 14:00-16:00` | `3pm`, `quarter past 5`, `quarter to 5`, `half past 8am`, `14:00-16:00`, `2-4pm`, `tomorrow 3pm - 5pm`, `noon`, `midnight` |
-| Parts of a day | `bu sabah`, `bu öğleden sonra`, `bu akşam`, `bu gece` | `this morning`, `this afternoon`, `this evening`, `tonight` |
+| Parts of a day | `bu sabah`, `bu öğleden sonra`, `bu akşam`, `bu gece`, `bu akşam 8'de`, `bu akşam 8 buçukta` | `this morning`, `this afternoon`, `this evening`, `tonight`, `tonight at 8` |
 
-A day and a time next to each other are one tag: `yarın sabah`, `yarın saat 5`, `pazartesi akşam`, `tomorrow at 3pm`, `monday evening`, `5pm tomorrow`. A time alone becomes a time tag. A part of the day alone (`akşam`, `evening`) is not a date. A bare hour from 1 to 6 means the afternoon (`saat 5` is 17:00). Some words are only dates with a qualifier, since they are often plain words: a month name alone (`may`, `ekim`), and `pazar` and `cuma` without `günü` or a word like `gelecek`. Dates with dots or slashes are read day first. Counted days are a single day; counted weeks and months are ranges; counted hours and minutes are a time from now.
+A day and a time next to each other are one tag: `yarın sabah`, `yarın saat 5`, `pazartesi akşam`, `tomorrow at 3pm`, `monday evening`, `5pm tomorrow`. A time alone becomes a time tag. A part of the day alone (`akşam`, `evening`) is not a date. A bare hour from 1 to 6 means the afternoon (`saat 5` is 17:00). An hour next to `bu akşam`, `tonight` and the like is an hour of that part of the day (`tonight at 8` is 20:00, `bu gece 2'de` is 02:00 the next morning). Some words are only dates with a qualifier, since they are often plain words: a month name alone (`may`, `ekim`), and `pazar` and `cuma` without `günü` or a word like `gelecek`. Days counted from something other than now (`sınavdan 2 gün önce`, `2 days before the exam`) are left as text, since the day they count from is not known; so are ordinary words that only look like dates (`this may be wrong`, `15 ara verdim`, `Dune`) and durations like `10:20:33`. Dates with dots or slashes are read day first. Counted days are a single day; counted weeks and months are ranges; counted hours and minutes are a time from now.
 
 ## Commands
 

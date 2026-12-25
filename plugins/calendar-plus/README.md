@@ -8,7 +8,7 @@ Adds to Thymer's date picker wherever it opens: the journal's date popup, dates 
 
 - **Tiles.** The days are tiles that fill the grid instead of small numbers far apart. A last week that belongs wholly to the next month is hidden, and in the journal's popup (which has a fixed height) the tiles are sized by the number of weeks shown.
 - **Activity.** A day on which something changed in the workspace is tinted in the accent colour, in four steps by how much changed; pointing at it says how many changes ("12 changes").
-- **Today and the picked day.** Today has an accent ring and accent figures; the picked day has the accent gradient and white figures.
+- **Today and the picked day.** Today has an accent ring and bold figures in the text colour; the picked day has the accent gradient, with white figures, or dark ones where the theme's accent is light.
 - **Today button.** Between the header's arrows, in place of Thymer's dot (which only went back to this month), a Today button brings the calendar to this month and picks today. Picking is Thymer's own click on the day, so what a pick does (in the journal, a property or the editor) stays Thymer's.
 - **The popup.** The journal's popup is made as wide as the calendar, and the time row under the days (the switch, the time and + End date) is kept on one line.
 

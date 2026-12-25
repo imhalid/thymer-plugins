@@ -10,7 +10,7 @@ The card is a window onto the knight's head, low-poly and drawn with plain WebGL
 
 ![The knight saluting after a click](images/salute.png)
 
-The portrait has no frame or background: the canvas fades out at the bottom (a CSS mask), and a few wide, faint god rays (a small fragment shader in the same WebGL context) fan down from the top left behind the knight, drifting slowly and shivering a little. After three minutes without a key or pointer move the knight dozes off (head down), and it wakes at the first one.
+The portrait has no frame or background: the canvas fades out at the bottom (a CSS mask), and a few wide, faint god rays (a small fragment shader in the same WebGL context) fan down from the top left behind the knight, drifting slowly and shivering a little. After three minutes without a key or pointer move the knight dozes off (head down), and it wakes at the first one. It is drawn about 30 times a second while you type, move the pointer or it salutes, half that otherwise, fewer while it dozes or another app has the focus, and not at all in the background.
 
 Below the portrait sits Thymer's own workspace row. The card's Search and Jump to buttons press Thymer's own Search and Jump To rows, which are hidden while the card is on; the sidebar's content is pushed down to make room for the card.
 

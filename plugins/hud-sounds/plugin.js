@@ -14,7 +14,8 @@
  *   a menu closed unpicked two falling clicks
  *
  * Nothing is loaded: every sound is built from oscillators and noise in Web Audio, and the nodes are freed when it ends.
- * On and off is per device (localStorage); the volume is the config's custom.volume (0 to 1).
+ * On and off is per device (localStorage); the volume is the config's custom.volume (0 to 1), or what "cycle volume" picked
+ * on this device since the configuration was last changed (the same for the pack).
  */
 
 // ---- The engine (Spaceship's engine.ts, in plain JS) ---------------------------------------------------------------------
@@ -28,6 +29,23 @@ const HS_OFF_KEY = 'hud-sounds:off';
 const HS_PACK_KEY = 'hud-sounds:pack';
 const HS_VOL_KEY = 'hud-sounds:vol';
 const HS_PACKS = ['spaceship', 'wood', 'minimal'];
+/**
+ * What was picked with a command on this device, or else the configuration's value. A pick holds until the configuration is
+ * changed after it: the later of the two wins.
+ */
+function hsPicked(key, config) {
+	try {
+		const picked = localStorage.getItem(key);
+		if (picked === null) return config;
+		const over = localStorage.getItem(key + ':over'), now = JSON.stringify(config ?? null);
+		if (over === null) localStorage.setItem(key + ':over', now);      // picked before this was kept
+		else if (over !== now) { localStorage.removeItem(key); localStorage.removeItem(key + ':over'); return config; }
+		return picked;
+	} catch (e) { return config; }
+}
+function hsPick(key, value, config) {
+	try { localStorage.setItem(key, String(value)); localStorage.setItem(key + ':over', JSON.stringify(config ?? null)); } catch (e) { /* this session only */ }
+}
 const HS_VOLS = [0.25, 0.5, 0.75, 1.0];
 const HS_SILENT = { stop() {} };
 
@@ -225,12 +243,8 @@ function hsCaretPan() {
 
 class Plugin extends AppPlugin {
 	onLoad() {
-		const storedVol = Number(localStorage.getItem(HS_VOL_KEY));
-		const cfgVol = Number(this.getConfiguration()?.custom?.volume);
-		const vol = Number.isFinite(storedVol) && storedVol > 0 ? storedVol : Number.isFinite(cfgVol) ? cfgVol : 0.7;
-		const savedPack = localStorage.getItem(HS_PACK_KEY) || this.getConfiguration()?.custom?.pack || 'spaceship';
-		this.pack = HS_PACKS.includes(savedPack) ? savedPack : 'spaceship';
-		this.engine = hsEngine(Math.max(0, Math.min(1, vol)));
+		this.readConfig();
+		this.engine = hsEngine(this.volume);
 		this.s = hsSounds(this.engine, () => this.pack);
 		this.last = new Map();   // sound name -> when it last played, so a burst (a paste, a multi-line delete) is one sound
 		const play = (name, ...args) => {
@@ -252,6 +266,7 @@ class Plugin extends AppPlugin {
 			}, { collection: '*' }),
 			this.events.on('lineitem.created', (ev) => { if (local(ev)) play('line', hsCaretPan()); }, { collection: '*' }),
 			this.events.on('lineitem.deleted', (ev) => { if (local(ev)) play('remove', hsCaretPan()); }, { collection: '*' }),
+			this.events.on('global-plugin.updated', () => { this.readConfig(); this.engine.setVolume(this.volume); }),
 			this.events.on('panel.navigated', (ev) => {
 				if (ev?.source && ev.source.isLocal === false) return;
 				play('page', hsPanOf(this.ui.getActivePanel?.()?.getElement?.()));
@@ -319,7 +334,7 @@ class Plugin extends AppPlugin {
 				label: 'HUD Sounds: switch sound pack', icon: 'ti-adjustments',
 				onSelected: () => {
 					this.pack = HS_PACKS[(HS_PACKS.indexOf(this.pack) + 1) % HS_PACKS.length];
-					try { localStorage.setItem(HS_PACK_KEY, this.pack); } catch { /* ignore */ }
+					hsPick(HS_PACK_KEY, this.pack, this.getConfiguration()?.custom?.pack);
 					this.ui.addToaster?.({ title: 'HUD Sounds', message: `Pack: ${this.pack}`, dismissible: true, autoDestroyTime: 1600 });
 					setTimeout(() => this.s.done(0), 120);
 				},
@@ -330,7 +345,7 @@ class Plugin extends AppPlugin {
 					const cur = this.engine.getVolume();
 					const next = HS_VOLS.find((v) => v > cur + 0.05) ?? HS_VOLS[0];
 					this.engine.setVolume(next);
-					try { localStorage.setItem(HS_VOL_KEY, String(next)); } catch { /* ignore */ }
+					hsPick(HS_VOL_KEY, next, this.getConfiguration()?.custom?.volume);
 					this.ui.addToaster?.({ title: 'HUD Sounds', message: `Volume: ${Math.round(next * 100)}%`, dismissible: true, autoDestroyTime: 1400 });
 					setTimeout(() => this.s.latch(0), 100);
 				},
@@ -343,6 +358,13 @@ class Plugin extends AppPlugin {
 				},
 			}),
 		];
+	}
+
+	readConfig() {
+		const custom = this.getConfiguration()?.custom || {};
+		const vol = parseFloat(hsPicked(HS_VOL_KEY, custom.volume)), pack = hsPicked(HS_PACK_KEY, custom.pack);
+		this.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 0.7;
+		this.pack = HS_PACKS.includes(pack) ? pack : 'spaceship';
 	}
 
 	onUnload() {

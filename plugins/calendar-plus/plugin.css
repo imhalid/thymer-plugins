@@ -6,8 +6,12 @@
 	--cp-day: 32px;
 	--cp-radius: 9px;
 	--cp-accent: var(--color-primary-500);
+	--cp-on-accent: #fff;
 	--cp-tile: color-mix(in srgb, var(--text-default) 4%, transparent);
 	--cp-tile-hover: color-mix(in srgb, var(--text-default) 10%, transparent);
+}
+@supports (color: oklch(from red l c h)) {
+	.datepicker-calendar.cp-on { --cp-on-accent: oklch(from var(--cp-accent) clamp(.2, (.62 - l) * 1000, 1) 0 0); }
 }
 /* In the journal's popup the calendar has a fixed height (Thymer's own takes 179px of 200), so the tiles share what is left
    by the number of weeks shown. */
@@ -127,26 +131,27 @@ html:not([data-device=mobile]) .cmdpal--inline:has(.datepicker-calendar.cp-on) {
 	transform: scale(.95);
 }
 
-/* Days on which something changed: the accent, deeper the more changed. */
-.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="1"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 14%, transparent); }
-.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="2"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 26%, transparent); }
-.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="3"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 40%, transparent); }
-.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="4"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 56%, transparent); }
+/* Days on which something changed: the accent, deeper the more changed, but never so deep that the figures sink into it. */
+.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="1"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 12%, transparent); }
+.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="2"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 22%, transparent); }
+.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="3"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 32%, transparent); }
+.datepicker-calendar.cp-on .datepicker-days .day[data-cp-level="4"] .day-inner { background: color-mix(in srgb, var(--cp-accent) 42%, transparent); }
 .datepicker-calendar.cp-on .datepicker-days .day[data-cp-level]:not(.disabled):hover .day-inner {
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cp-accent) 70%, transparent);
 }
 
-/* Today: an accent ring and accent figures. Picked: the accent gradient, white figures. */
+/* Today: an accent ring, its figures in the text colour (accent on an accent tint could not be read). Picked: the accent
+   gradient, with white figures, or dark ones where the theme's accent is light. */
 .datepicker-calendar.cp-on .datepicker-days .day.today .day-inner {
 	box-shadow: inset 0 0 0 1.5px var(--cp-accent);
-	color: var(--cp-accent);
+	color: var(--text-hilite, var(--text-default));
 	font-weight: 700;
 }
 .datepicker-calendar.cp-on .datepicker-days .day.selected .day-inner,
 .datepicker-calendar.cp-on .datepicker-days .day.selected:not(.disabled):hover .day-inner {
 	background: linear-gradient(180deg, color-mix(in srgb, var(--cp-accent) 100%, white 8%), color-mix(in srgb, var(--cp-accent) 100%, black 12%));
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
-	color: #fff;
+	color: var(--cp-on-accent);
 	font-weight: 700;
 	opacity: 1;
 }
@@ -221,7 +226,7 @@ html:not([data-device=mobile]) .cmdpal--inline:has(.datepicker-calendar.cp-on) {
 	opacity: 0.85;
 }
 .datepicker-calendar.cp-on .datepicker-days .day.selected[data-cp-journal="1"] .day-inner::after {
-	background: #fff;
+	background: var(--cp-on-accent);
 }
 
 /* Compact footer bar: quick jumps (-1d / +1d) + streak & monthly active count (hidden in fixed-height compact popup) */

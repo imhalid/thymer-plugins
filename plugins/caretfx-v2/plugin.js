@@ -18,7 +18,7 @@
 const CFX2_PAGE_TYPE = 'caretfx-v2';
 const CFX2_CHOICES_KEY = 'caretfx-v2.choices';
 const CFX2_NOTE_KEY = 'caretfx-v2.note';
-const CFX2_SCHEMA_VER = 2;
+const CFX2_SCHEMA_VER = 3;
 const CFX2_NOTE_DEFAULT = [
 	'Buraya yaz, satır atla ve Backspace / Delete ile silerek Slime-Man\'i dene.',
 	'Kelime silmek için Ctrl+Backspace dene; (parantez) [köşeli] {süslü} şekilleri de destekler.',
@@ -28,7 +28,7 @@ const CFX2_NOTE_DEFAULT = [
 const CARET_SEL = 'div.listview-caret-self, div.cfx2-pcaret';
 const FOCUSED_PANEL_SEL = '.panel.focused-panel, .panel.has-focus';
 const LISTITEM_SEL = '.listitem[data-guid], .cfx2-row[data-guid]';
-const MODAL_SEL = '.cmdpal--dialog, .dropdown, .modal-container, .link-menu-visible';
+const MODAL_SEL = '.cmdpal--dialog, .dropdown, .modal-container';   // not the small menu beside a link: the caret stays in the line under it
 const HIGHLIGHT_NAME = 'cfx2-hide-glyphs';
 // ---- Pure Math & Color Helpers ------------------------------------------------------
 
@@ -2135,8 +2135,12 @@ class Plugin extends AppPlugin {
 		try { custom = this.getConfiguration()?.custom || {}; } catch (e) { custom = {}; }
 		let choices = loadChoices();
 		if (choices._v !== CFX2_SCHEMA_VER) {
-			choices = { ...choices, _v: CFX2_SCHEMA_VER, caret: 'SlimeMan', firmness: SLIME_FIRM_DEFAULT };
-			saveChoices({ _v: CFX2_SCHEMA_VER, caret: 'SlimeMan', firmness: SLIME_FIRM_DEFAULT });
+			// Version 2 wrote its own defaults here as if they had been chosen, which hid the configuration's caret and
+			// firmness for good; carets from before it are gone. What was really chosen since is kept.
+			const { caret, firmness, ...rest } = choices;
+			choices = { ...rest, _v: CFX2_SCHEMA_VER };
+			if (rest._v === 2 && (caret !== 'SlimeMan' || firmness !== SLIME_FIRM_DEFAULT)) Object.assign(choices, { caret, firmness });
+			try { localStorage.setItem(CFX2_CHOICES_KEY, JSON.stringify(choices)); } catch (e) { /* ignore */ }
 		}
 		const merged = {
 			caret: 'SlimeMan',
@@ -2301,7 +2305,7 @@ class Plugin extends AppPlugin {
 		for (const el of candidates) {
 			const b = this.taskBoxRect(el);
 			if (!b) continue;
-			let score = el.closest('.panel.is-focused') ? 5000 : 0;
+			let score = el.closest(FOCUSED_PANEL_SEL) ? 5000 : 0;
 			if (Number.isFinite(cx) && Number.isFinite(cy)) {
 				score -= Math.hypot(b.x + b.w / 2 - cx, b.y + b.h / 2 - cy);
 			}
@@ -2716,6 +2720,7 @@ class Plugin extends AppPlugin {
 		const nowMs = performance.now();
 		const winBounds = { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
 		if (document.querySelector(MODAL_SEL)) {
+			this.setCaretHidden(false);
 			this.clearHiddenGlyphs();
 			return;
 		}

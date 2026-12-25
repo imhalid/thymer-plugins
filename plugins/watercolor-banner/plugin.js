@@ -81,6 +81,7 @@ const PAINT_S = 2.6;          // painting in: the pencil, then the washes
 const SOAK_S = 0.9;           // the old colour soaking into the paper
 const QUICK_S = 1.3;          // an edit of the same page: the new picture comes through in patches
 const AIR_FPS = 12;
+const AIR_IDLE_MS = 60000;   // the air stands still after this long without a key or the pointer
 const AIR_FADE_S = 3;
 const RELOAD_MS = 1500;       // after an edit, the page is read again this much later
 const SETTLE_MS = 700;        // a title has to stay the same this long
@@ -3028,7 +3029,8 @@ class Stage {
 	}
 
 	/** Draws what is due; returns ms until the next frame is wanted, or -1 when nothing moves. */
-	frame(airOn) {
+	/** Draws the next frame and tells in how many ms the one after is due, -1 for none. `airNow`: the air's own time, in seconds, which stops while it stands still. */
+	frame(airOn, airNow) {
 		const s = this.state;
 		if (!s || !this.gl || this.lost || !this.size) return -1;
 		const now = performance.now() / 1000;
@@ -3047,7 +3049,8 @@ class Stage {
 			s.airFrom = mode === 'instant' ? (s.opts.airFrom ?? now - AIR_FADE_S) : now;
 		}
 		if (!airOn || !s.opts.air) { this.renderAir(0, now); return -1; }
-		this.renderAir(smooth(0, AIR_FADE_S, now - s.airFrom), now);
+		this.renderAir(smooth(0, AIR_FADE_S, now - s.airFrom), airNow ?? now);
+		s.airDone = now - s.airFrom >= AIR_FADE_S;
 		return 1000 / AIR_FPS;
 	}
 
@@ -3100,7 +3103,7 @@ class Plugin extends AppPlugin {
 			this.kick();
 		});
 
-		const soon = () => { this.syncAll(); setTimeout(() => this.syncAll(), 120); setTimeout(() => this.syncAll(), 450); };
+		const soon = () => { this.syncAll(); setTimeout(() => this.syncAll(), 120); setTimeout(() => this.syncAll(), 450); };   // syncAll does nothing once unloaded
 		const on = (name, fn, opts) => { const id = this.events.on(name, fn, opts); if (id) this.eventIds.push(id); };
 		on('panel.navigated', soon);
 		on('panel.focused', soon);
@@ -3117,6 +3120,10 @@ class Plugin extends AppPlugin {
 		this.themeMo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 		this.onVisible = () => { if (!document.hidden) this.kick(); };
 		document.addEventListener('visibilitychange', this.onVisible);
+		// The air stands still while another app has the focus, or nobody has touched anything for a while; it goes on at the first move.
+		this.lastInput = performance.now();
+		this.onAlive = () => { this.lastInput = performance.now(); if (this.restAt) this.kick(); };
+		for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'focus']) window.addEventListener(type, this.onAlive, { capture: true, passive: true });
 
 		const addCmd = (opts) => { const h = this.ui.addCommandPaletteCommand(opts); if (h) this.commands.push(h); };
 		const toggle = (key, onMsg, offMsg) => () => {
@@ -3151,7 +3158,10 @@ class Plugin extends AppPlugin {
 	}
 
 	onUnload() {
+		this.dead = true;      // a page still being read, or a timer still running, must not put the pictures back
 		clearInterval(this.clockTimer);
+		clearTimeout(this.airTimer);
+		for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'focus']) window.removeEventListener(type, this.onAlive, { capture: true });
 		for (const id of this.eventIds || []) { try { this.events.off(id); } catch { /* already off */ } }
 		for (const cmd of this.commands || []) { try { cmd.remove?.(); } catch { /* already removed */ } }
 		for (const t of this.timers.values()) clearTimeout(t);
@@ -3270,6 +3280,7 @@ class Plugin extends AppPlugin {
 	}
 
 	syncAll() {
+		if (this.dead) return;
 		const panels = this.ui.getPanels(), ids = new Set(panels.map((p) => String(p.getId())));
 		for (const panel of panels) this.sync(panel);
 		for (const heading of [...this.watched.keys()]) if (!heading.isConnected) this.unwatch(heading);
@@ -3279,6 +3290,7 @@ class Plugin extends AppPlugin {
 
 	/** Shows, repaints or takes away the pictures in one panel. */
 	sync(panel) {
+		if (this.dead) return;
 		const el = panel.getElement(), root = el?.closest('.panel') || el;
 		const id = String(panel.getId());
 		const heading = root?.querySelector('.panel-heading') || null;
@@ -3461,22 +3473,31 @@ class Plugin extends AppPlugin {
 
 	/** Runs the frames while some band is painting in, or has air and is in sight. */
 	kick() {
-		if (this.raf) return;
+		if (this.raf || this.dead) return;
+		clearTimeout(this.airTimer);
 		const tick = (now) => {
 			this.raf = 0;
 			const airOn = this.moving() && !document.hidden;
+			const rest = !document.hasFocus() || performance.now() - this.lastInput > AIR_IDLE_MS;
+			if (rest && !this.restAt) this.restAt = performance.now();
+			else if (!rest && this.restAt) { this.airLost = (this.airLost || 0) + performance.now() - this.restAt; this.restAt = 0; }
+			const airNow = ((this.restAt || performance.now()) - (this.airLost || 0)) / 1000;      // so it goes on from where it stood
 			let next = -1;
 			for (const s of this.strips.values()) {
 				if (!s.view.isConnected || !s.stage.state) continue;
 				const st = s.stage.state;
 				if (!s.visible && (st.settledAt !== null || st.start === null)) continue;   // a picture is painted in where it is seen
-				if (now < s.wait) { next = next < 0 ? s.wait - now : Math.min(next, s.wait - now); continue; }
-				const ms = s.stage.frame(airOn);
-				if (ms < 0) continue;
+				if (st.still || (rest && airOn && st.airDone)) continue;
+				if (now < s.wait - 4) { next = next < 0 ? s.wait - now : Math.min(next, s.wait - now); continue; }
+				const ms = s.stage.frame(airOn, airNow);
+				if (ms < 0) { st.still = !st.opts.air; continue; }      // painted, and nothing in it moves: drawn once is enough
 				s.wait = now + ms;
 				next = next < 0 ? ms : Math.min(next, ms);
 			}
-			if (next >= 0) this.raf = requestAnimationFrame(tick);
+			if (next < 0) return;
+			// a frame of the air is due a few times a second: a timer until then, rather than waking up on every frame in between
+			if (next > 24) this.airTimer = setTimeout(() => this.kick(), next - 2);
+			else this.raf = requestAnimationFrame(tick);
 		};
 		this.raf = requestAnimationFrame(tick);
 	}

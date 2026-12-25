@@ -25,6 +25,7 @@ Sounds for lines and tasks are panned to the caret, menu sounds to the menu, the
 ## Commands
 
 - `HUD Sounds: turn on/off` (kept per device; a latch sound plays when it is turned on).
+- `HUD Sounds: cycle volume` (25, 50, 75, 100 %) and `HUD Sounds: switch sound pack` (`spaceship`, `wood`, `minimal`), kept per device.
 - `HUD Sounds: play every sound` plays the board in turn.
 
 Browsers only let a page start audio after a key press or a click, so the sounds start after the first one.
@@ -38,6 +39,8 @@ The volume, from 0 to 1, is under `custom` in the Configuration JSON:
   "volume": 0.7
 }
 ```
+
+`pack` can be set there too. A volume or pack picked with a command holds on that device until the one in the configuration is changed.
 
 ## How it works
 

@@ -10,7 +10,7 @@ The collection has the fields **Value** (text), **Username** (text), **Note** (t
 
 - **Cards.** One section per kind, in the order the Kind field lists them, then Other. Each card shows the kind's icon, the name (a click opens the record in the other panel) and a row per value.
 - **Hidden values.** A value is drawn as dots, and the value itself is not put on the page. The eye button shows it for 30 seconds; leaving the view hides it again.
-- **Copy.** The copy button (or a click on the dots) puts the value on the clipboard. 45 seconds later it is taken off again, if nothing else has been copied since.
+- **Copy.** The copy button (or a click on the dots) puts the value on the clipboard. 45 seconds later it is taken off again, if nothing else has been copied since. The clipboard can only be read while Thymer has the focus, so if you are in another app by then it is taken off as soon as you come back; if that fails, a message says so.
 - **Several rows.** A value of several `Label: value` lines, such as a keystore report, is shown as a row per line, each with its own eye and copy. The type, alias, fingerprints, path and date are shown as they are; passwords stay hidden. A login's username is a row of its own, shown.
 - **Filtering.** A chip per kind, with its count, shows only that kind. Thymer's own search bar above the view filters the cards.
 - **Delete.** The trash button on a card asks first, then moves the key to Thymer's trash.
@@ -21,7 +21,7 @@ The collection has the fields **Value** (text), **Username** (text), **Note** (t
 
 ## Adding from `.env`
 
-**.env** (or `Keys: add from .env` from the command palette) accepts pasted `KEY=VALUE` lines (with optional `export `, quoted values and `#` comments). Each parsed pair is listed with its auto-guessed kind, editable key name and masked value, ready to save either as **Separate keys** (one card per pair) or **One card** (all pairs as labeled rows on a single card, with a copy-all button in its header). Cmd/Ctrl+Enter adds.
+**.env** (or `Keys: add from .env` from the command palette) accepts pasted `KEY=VALUE` lines (with optional `export `, quoted values and `#` comments). A quoted value may run over several lines, and a PEM block (`-----BEGIN …-----` to `-----END …-----`) is kept whole, as one key and one row. Each parsed pair is listed with its auto-guessed kind, editable key name and masked value, ready to save either as **Separate keys** (one card per pair) or **One card** (all pairs as labeled rows on a single card, with a copy-all button in its header). Cmd/Ctrl+Enter adds.
 
 ## Importing from a page
 
